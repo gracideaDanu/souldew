@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { validDsScale, validGfxLook, validDsTouchMode, hostArgs, findSdatRange } from '../server/lib/native.mjs';
 import { dsWideAddr, applyDsWideRam, RATIO_4_3, RATIO_16_9 } from '../web/lib/dswide.mjs';
-import { dsWorldTable, dsPointers, dsWatchRanges, dsReadFrame, dsPlayer, dsDrawable } from '../shared/worldds.mjs';
+import { dsWorldTable, dsPointers, dsWatchRanges, dsReadFrame, Displayed, dsPlayer, dsDrawable } from '../shared/worldds.mjs';
 import { linkWith } from '../shared/playtogether.mjs';
 
 test('validDsScale accepts 1..4, 6 and defaults invalid values to 1', () => {
@@ -142,10 +142,23 @@ test('Gen 5 Black 2 Shared World table, RAM reader, and Play together compatibil
   assert.deepEqual(ptr, { obj: mmdl, zoneAddr: 0x02204CC4 + 0x41B5C });
   assert.equal(dsWatchRanges(t, ptr).length, 5);
   const frame = dsReadFrame(t, read, ptr);
+  assert.equal(frame.fc, null);
   assert.equal(dsDrawable(frame), true);
   const p = dsPlayer(t, frame);
   assert.equal(p.map, 427);
   assert.equal(p.x, 712);
   assert.equal(p.y, 12248);
   assert.equal(p.gender, 0);
+});
+
+test('Gen 5 Displayed delays geometry by frameLag frames and catches up when stopped or fast-forwarding', () => {
+  const d = new Displayed({ frameLag: 2 });
+  assert.equal(d.feed({ fc: null, C: [10] }, 100).C[0], 10);
+  assert.equal(d.feed({ fc: null, C: [12] }, 101).C[0], 10);
+  assert.equal(d.feed({ fc: null, C: [14] }, 102).C[0], 10); // f=102 picks f=100
+  assert.equal(d.feed({ fc: null, C: [16] }, 103).C[0], 12); // f=103 picks f=101
+  assert.equal(d.feed({ fc: null, C: [18] }, 104).C[0], 14);
+  assert.equal(d.feed({ fc: null, C: [18] }, 105).C[0], 16);
+  assert.equal(d.feed({ fc: null, C: [18] }, 106).C[0], 18); // caught up after stopping
+  assert.equal(d.feed({ fc: null, C: [40] }, 120).C[0], 40); // fast-forward jump snaps rather than serving stale f=106
 });

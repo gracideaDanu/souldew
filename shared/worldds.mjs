@@ -29,6 +29,7 @@ const inRam = (p) => p >= 0x02000000 && p < 0x02400000;
 /** One tile of the field in world units (fx32 / 4096): 16, a player stands on its centre (tile × 16 + 8). */
 export const DS_TILE = 16;
 export const DS_SCREEN = { w: 256, h: 192 };
+export const DS_WIDE_W = 342;
 /** Game families whose maps share ids and coordinates: Diamond, Pearl and Platinum (map headers 0–558 are the same). */
 export const DS_FAMILIES = { dppt: 21, hgss: 22, bw2: 24 };
 
@@ -193,7 +194,7 @@ export function dsReadFrame(t, read, ptr) {
     const C = [];
     for (let i = 0; i < 12; i++) C.push(fx(g, 0x44 + i * 4));
     const glbOk = Math.abs(P[11] + 1) < 0.02 && P[0] > 0.2 && P[5] > 0.2;
-    const out = { vb: 0, fc: 1, keys: 0, P, C, field: false };
+    const out = { vb: 0, fc: null, keys: 0, P, C, field: false };
     if (!ptr) return out;
     const o = read(ptr.obj, 0x54);
     const z = read(ptr.zoneAddr, 2);
@@ -286,14 +287,41 @@ export function dsReadFrame(t, read, ptr) {
  * the newest (`lag` 1).
  */
 export class Displayed {
-  constructor({ lag = 1, keep = 4 } = {}) {
+  constructor({ lag = 1, keep = 4, frameLag = 2 } = {}) {
     this.lag = lag;
     this.keep = keep;
+    this.frameLag = frameLag;
     this.q = [];
     this.lastFc = null;
+    this.frames = [];
+    this.cur = null;
+    this.seq = 0;
   }
-  feed(r) {
+  feed(r, frameNo = null) {
     if (!r) return this.shown;
+    if (r.fc == null) {
+      const f = Number.isFinite(frameNo) ? frameNo : ++this.seq;
+      if (this.frames.length && f < this.frames[this.frames.length - 1].f) this.frames = [];
+      if (this.frames.length && this.frames[this.frames.length - 1].f === f) this.frames[this.frames.length - 1].r = r;
+      else {
+        this.frames.push({ f, r });
+        if (this.frames.length > 12) this.frames.shift();
+      }
+      const target = f - this.frameLag;
+      let pick = null;
+      for (let i = this.frames.length - 1; i >= 0; i--) {
+        if (this.frames[i].f <= target) {
+          pick = this.frames[i];
+          break;
+        }
+      }
+      if (pick && target - pick.f <= this.frameLag + 2) this.cur = pick.r;
+      else if (!pick) this.cur = this.frames[0].r;
+      else this.cur = r; // fast-forward skipped several frames: avoid multi-tile stale lag
+      return this.cur;
+    }
+    this.frames = [];
+    this.cur = null;
     if (r.fc) {
       if (this.lastFc === 0 || !this.q.length) {
         this.q.push(r);
@@ -304,11 +332,15 @@ export class Displayed {
     return this.shown;
   }
   get shown() {
+    if (this.frames.length) return this.cur;
     return this.q.length ? this.q[Math.max(0, this.q.length - 1 - this.lag)] : null;
   }
   reset() {
     this.q = [];
     this.lastFc = null;
+    this.frames = [];
+    this.cur = null;
+    this.seq = 0;
   }
 }
 
@@ -316,7 +348,7 @@ export class Displayed {
  * A world point on the top screen, as the geometry engine puts it there: { x, y (picture px), w (clip w), s (how
  * many pixels one world unit covers at that depth – a billboard's scale) } or null behind the camera.
  */
-export function project(m, x, y, z) {
+export function project(m, x, y, z, { wide = false } = {}) {
   if (!m) return null;
   const { P, C } = m;
   const vx = x * C[0] + y * C[3] + z * C[6] + C[9];
@@ -326,18 +358,28 @@ export function project(m, x, y, z) {
   const cy = vx * P[1] + vy * P[5] + vz * P[9] + P[13];
   const cw = vx * P[3] + vy * P[7] + vz * P[11] + P[15];
   if (!(cw > 1e-6)) return null;
-  return { x: (cx / cw + 1) * (DS_SCREEN.w / 2), y: (1 - cy / cw) * (DS_SCREEN.h / 2), w: cw, s: (P[0] * DS_SCREEN.w) / 2 / cw };
+  const sw = wide ? DS_WIDE_W : DS_SCREEN.w;
+  const sx = (P[0] * DS_SCREEN.w) / 2 / cw;
+  const sy = !wide && P[0] > 0 && Math.abs(P[5] / P[0] - 16 / 9) < 0.15 ? (P[5] * DS_SCREEN.h) / 2 / cw : sx;
+  return {
+    x: wide ? (cx / cw) * (DS_SCREEN.w / 2) + sw / 2 : (cx / cw + 1) * (DS_SCREEN.w / 2),
+    y: (1 - cy / cw) * (DS_SCREEN.h / 2),
+    w: cw,
+    s: sy,
+    sx,
+  };
 }
 
 /**
  * Where the game draws a 32×32 billboard standing at a world point (measured on the player: centred, its bottom `foot`
  * pixels below the projected point at scale 1 – Platinum 4, HeartGold 5): its top-left and size on the picture, or null.
  */
-export function billboard(m, x, y, z, w = 32, h = 32, foot = 4) {
-  const p = project(m, x, y, z);
+export function billboard(m, x, y, z, w = 32, h = 32, foot = 4, opts = undefined) {
+  const p = project(m, x, y, z, opts);
   if (!p) return null;
   const k = p.s;
-  return { x: p.x - (w / 2) * k, y: p.y - (h - foot) * k, w: w * k, h: h * k, k, foot: p.y + foot * k, cx: p.x };
+  const kw = p.sx ?? k;
+  return { x: p.x - (w / 2) * kw, y: p.y - (h - foot) * k, w: w * kw, h: h * k, k, kw, foot: p.y + foot * k, cx: p.x };
 }
 
 /**
@@ -606,9 +648,13 @@ export function dsAvatarSheets(files, names, stride = 4) {
  * the sprite isn't there as expected (something covers it, it's another frame: the error is large). `keep(sx, sy)`:
  * only those pixels (where the depth says they are the player's own – not a follower in front of them).
  */
-export function measureTint(pic, frame, x, y, keep = null) {
-  if (!pic || !frame || (pic.fmt !== 0 && pic.fmt !== 2) || pic.w > 512) return null;
-  const { w: pw, fmt, px } = pic;
+export function measureTint(pic, frame, x, y, keep = null, { wide = false } = {}) {
+  if (!pic || !frame || ![0, 1, 2, 3, 4].includes(pic.fmt)) return null;
+  const screenW = wide ? DS_WIDE_W : DS_SCREEN.w;
+  const scale = wide ? pic.w / DS_WIDE_W : (pic.h === DS_SCREEN.h ? 1 : pic.w / DS_SCREEN.w);
+  if (!Number.isInteger(scale) || scale < 1 || scale > 8 || pic.h < DS_SCREEN.h * scale) return null;
+  const flipY = pic.fmt === 3 || pic.fmt === 4;
+  const { w: pw, h: ph, fmt, px } = pic;
   const sum = [[0, 0], [0, 0], [0, 0]];
   const pairs = [];
   for (let r = 0; r < frame.h; r++) {
@@ -617,18 +663,27 @@ export function measureTint(pic, frame, x, y, keep = null) {
       if (!frame.rgba[i + 3]) continue;
       const sx = x + c;
       const sy = y + r;
-      if (sx < 0 || sy < 0 || sx >= DS_SCREEN.w || sy >= DS_SCREEN.h || (keep && !keep(sx, sy))) continue;
+      if (sx < 0 || sy < 0 || sx >= screenW || sy >= DS_SCREEN.h || (keep && !keep(sx, sy))) continue;
+      const tx = scale === 1 ? sx : sx * scale + (scale >> 1);
+      const syPx = scale === 1 ? sy : sy * scale + (scale >> 1);
+      const ty = flipY ? ph - 1 - syPx : syPx;
+      if (tx < 0 || ty < 0 || tx >= pw || ty >= ph) continue;
       let R, G, B;
-      if (fmt === 2) {
-        const v = px[(sy * pw + sx) * 2] | (px[(sy * pw + sx) * 2 + 1] << 8);
+      if (fmt === 2 || fmt === 4) {
+        const v = px[(ty * pw + tx) * 2] | (px[(ty * pw + tx) * 2 + 1] << 8);
         R = (((v >> 11) & 31) * 255) / 31;
         G = (((v >> 5) & 63) * 255) / 63;
         B = ((v & 31) * 255) / 31;
-      } else {
-        const o = (sy * pw + sx) * 4;
+      } else if (fmt === 0) {
+        const o = (ty * pw + tx) * 4;
         R = px[o + 2];
         G = px[o + 1];
         B = px[o];
+      } else {
+        const o = (ty * pw + tx) * 4;
+        R = px[o];
+        G = px[o + 1];
+        B = px[o + 2];
       }
       const want = [frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2]];
       const got = [R, G, B];
@@ -729,11 +784,11 @@ export function depthMask(depth, box, footY, limit) {
  * The rectangles to ask the host's depth for: the boxes things are drawn in, a margin around (they move before the
  * next answer), merged where they overlap, clipped to the screen – at most 8 and 16384 pixels (the host's limits).
  */
-export function depthRects(boxes, margin = 10) {
+export function depthRects(boxes, margin = 10, screenW = DS_SCREEN.w) {
   let rs = boxes.map((b) => {
     const x0 = Math.max(0, Math.floor((b.x - margin) / 8) * 8);
     const y0 = Math.max(0, Math.floor((b.y - margin) / 8) * 8);
-    const x1 = Math.min(DS_SCREEN.w, Math.ceil((b.x + b.w + margin) / 8) * 8);
+    const x1 = Math.min(screenW, Math.ceil((b.x + b.w + margin) / 8) * 8);
     const y1 = Math.min(DS_SCREEN.h, Math.ceil((b.y + b.h + margin) / 8) * 8);
     return [x0, y0, x1, y1];
   }).filter(([x0, y0, x1, y1]) => x1 > x0 && y1 > y0);

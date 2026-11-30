@@ -1342,6 +1342,7 @@ if (!LINK_SESSION) {
     romUrl: q.get('rom'),
     read,
     rect: () => (st.ready ? canvas.getBoundingClientRect() : null),
+    wide: () => isNativeWide(lastFrame),
     /** The DS's 3D depth in a few rectangles of the top screen with every picture: [[x, y, w, h]…] (≤ 8, ≤ 16384
      *  pixels), [] stops it. Only souldew's melonDS DS core has it (native/melonds-ds-patch); others send nothing. */
     depth(rects) {
