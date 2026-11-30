@@ -8,8 +8,9 @@ import { t, currentLang } from '../lib/i18n.mjs';
 import { speciesName, speciesFormName, typeLabel, moveName, romTypesNow, pokeapi } from '../lib/data.mjs';
 import {
   party as partyAreas, live, pairState, encounter, levelCap, rules as getRules, wildBattleVerdict, players as getPlayers,
-  areaName, causeText, slotsOf, othersOf, openAreas, isNuzlocke, isTogether, pairTypeClash, typeHelpOn, progression, lives as getLives, livesFor,
+  areaName, causeText, slotsOf, othersOf, openAreas, isNuzlocke, isTogether, pairTypeClash, typeHelpOn, progression, lives as getLives, livesFor, dupeOf,
 } from '../lib/run.mjs';
+import { wildForLocation, currentSeason, currentTimeOfDay, METHOD_ORDER } from '/shared/live/romwild.mjs';
 import { statusOf, statusLabel, shownLevel } from './party.mjs';
 import { effectiveness, defenseChart, moveInfo, moveEffect, matchup } from '/shared/typechart.mjs';
 import { catchRow, chanceText, holdFoeStatus } from '/shared/catchrate.mjs';
@@ -835,4 +836,144 @@ export function DeathAlert({ alert, onClose }) {
       ${lives && !lives.out && html`<p class=${`small death-lives ${lives.low ? 'low' : ''}`}><${Icon} name="heart" size=${12} />${livesText}</p>`}
     </div>
   </${Modal}>`;
+}
+
+// ---- Wild encounters panel (dock) ----------------------------------------------------------------------------------
+
+const WILD_COLLAPSE_KEY = 'sl-wild-collapsed';
+const PRIMARY_METHODS = new Set(['grass', 'darkGrass', 'surf']);
+
+const methodLabel = (k) => ({
+  grass: t('wild.mGrass', 'Grass'),
+  darkGrass: t('wild.mDarkGrass', 'Dark grass'),
+  rustle: t('wild.mRustle', 'Rustling / phenomena'),
+  surf: t('wild.mSurf', 'Surfing'),
+  surfSpot: t('wild.mSurfSpot', 'Rippling water'),
+  oldRod: t('wild.mOldRod', 'Old Rod'),
+  goodRod: t('wild.mGoodRod', 'Good Rod'),
+  superRod: t('wild.mSuperRod', 'Super Rod'),
+  fish: t('wild.mFish', 'Fishing'),
+  fishSpot: t('wild.mFishSpot', 'Rippling fishing'),
+  rockSmash: t('wild.mRockSmash', 'Rock Smash'),
+}[k] || k);
+
+const seasonTabs = () => [
+  [0, t('wild.seasonSpring', 'Spring')],
+  [1, t('wild.seasonSummer', 'Summer')],
+  [2, t('wild.seasonAutumn', 'Autumn')],
+  [3, t('wild.seasonWinter', 'Winter')],
+];
+
+const timeTabs = () => [
+  ['morning', t('wild.timeMorning', 'Morning')],
+  ['day', t('wild.timeDay', 'Day')],
+  ['night', t('wild.timeNight', 'Night')],
+];
+
+/** [collapsed, toggle]: remembered per profile so users can keep the wild-encounter panel folded or open. */
+export function useWildPanelCollapsed() {
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(WILD_COLLAPSE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const set = (v) => setCollapsed((prev) => {
+    const next = typeof v === 'function' ? v(prev) : !!v;
+    try {
+      localStorage.setItem(WILD_COLLAPSE_KEY, next ? '1' : '0');
+    } catch {
+      // private mode: this session only
+    }
+    return next;
+  });
+  return [collapsed, set];
+}
+
+/**
+ * Collapsible dock panel showing wild Pokémon encounters for the player's current map/location (Gen 3–5):
+ * sprites, level ranges, encounter percentages, method grouping, Gen 4 time-of-day / Gen 5 season tabs,
+ * and Dupes Clause indicators.
+ */
+export function WildPanel({ wild, here, gen, isRun, collapsed = false, onToggle }) {
+  const { doc, manifest, me, runData } = useApp();
+  const [variant, setVariant] = useState(null);
+  const [openMap, setOpenMap] = useState({});
+  const locKey = here ? `${here.gen}:${here.mapKey || here.map || here.id}` : '';
+  useEffect(() => {
+    setVariant(null);
+  }, [locKey]);
+
+  const entry = wildForLocation(wild, here);
+  if (!entry) return null;
+
+  const isSeason = entry.variantKind === 'season';
+  const isTime = entry.variantKind === 'time';
+  const activeVariant = isSeason ? (variant ?? currentSeason()) : isTime ? (variant ?? currentTimeOfDay()) : null;
+  const methods = (activeVariant !== null ? entry.variants?.[activeVariant] : entry.methods) || {};
+  const ordered = METHOD_ORDER.filter((k) => Array.isArray(methods[k]) && methods[k].length > 0).map((k) => [k, methods[k]]);
+  const hasPrimary = ordered.some(([k]) => PRIMARY_METHODS.has(k));
+  const speciesSet = new Set();
+  for (const [, rows] of ordered) for (const r of rows) speciesSet.add(r[0]);
+
+  const checkDupe = isRun && doc && manifest && !isTogether(manifest);
+  const slot = me || 'p1';
+  const foldLabel = collapsed ? t('wild.expand', 'Show wild Pokémon here') : t('wild.collapse', 'Collapse wild Pokémon panel');
+  const title = t('wild.title', 'Wild Pokémon');
+  const head = html`<div class="bt-head">
+    <span class="bt-title px">${title}</span>
+    ${collapsed
+      ? html`<span class="wild-badge num">${t('wild.speciesCount', '{n} species', { n: speciesSet.size })}</span>`
+      : here?.name && html`<span class="wild-place ellipsis" title=${here.name}>${here.name}</span>`}
+    ${onToggle && html`<span class="bt-ctls">
+      <button type="button" class="btn ghost icon bt-ctl" title=${foldLabel} aria-label=${foldLabel} aria-expanded=${!collapsed} onClick=${onToggle}>
+        <${Icon} name=${collapsed ? 'chevDown' : 'chevUp'} size=${14} />
+      </button>
+    </span>`}
+  </div>`;
+
+  if (collapsed) {
+    return html`<section class="wild-panel collapsed" aria-label=${title}>${head}</section>`;
+  }
+
+  const tabs = isSeason ? seasonTabs() : isTime ? timeTabs() : null;
+  const isMethodOpen = (k) => (k in openMap ? !!openMap[k] : hasPrimary ? PRIMARY_METHODS.has(k) : true);
+  const toggleMethod = (k) => setOpenMap((prev) => ({ ...prev, [k]: !isMethodOpen(k) }));
+
+  return html`<section class="wild-panel" aria-label=${title}>
+    ${head}
+    ${tabs && html`<div class="wild-variants" role="tablist" aria-label=${title}>
+      ${tabs.map(([id, label]) => html`<button type="button" role="tab" aria-selected=${activeVariant === id}
+        class=${`wild-v ${activeVariant === id ? 'on' : ''}`} onClick=${() => setVariant(id)}>${label}</button>`)}
+    </div>`}
+    ${ordered.length === 0 && isSeason && html`<p class="small muted wild-empty">${t('wild.noneSeason', 'No wild Pokémon in this season.')}</p>`}
+    ${ordered.map(([k, rows]) => {
+      const open = isMethodOpen(k);
+      const listId = `wild-m-${k}`;
+      return html`<div class=${`wild-group ${open ? '' : 'folded'}`} key=${k}>
+        <h4>
+          <button type="button" class="bt-fold" aria-expanded=${open} aria-controls=${listId} onClick=${() => toggleMethod(k)}>
+            <span class="bt-fold-title">${methodLabel(k)}</span>
+            <${Icon} name=${open ? 'chevUp' : 'chevDown'} size=${14} />
+          </button>
+        </h4>
+        <ul class="wild-list" id=${listId} hidden=${!open}>
+          ${open && rows.map(([sp, pct, minLv, maxLv, form = 0]) => {
+            const dupe = checkDupe ? dupeOf(doc, manifest, runData, sp, slot) : null;
+            const name = speciesFormName(sp, form, gen);
+            const lvText = minLv === maxLv ? `${t('common.lv', 'Lv')} ${minLv}` : `${t('common.lv', 'Lv')} ${minLv}–${maxLv}`;
+            const tip = dupe ? t('wild.dupeHint', 'Dupes clause: {area}', { area: areaName(doc, manifest, dupe.area) }) : name;
+            return html`<li class=${`wild-row ${dupe ? 'dupe' : ''}`} key=${`${sp}:${form}`} title=${tip}>
+              <${Sprite} id=${sp} form=${form} size=${28} gen=${gen} />
+              <span class="wild-name">${name}</span>
+              ${dupe && html`<span class="wild-dupe">${t('wild.dupe', 'dupe')}</span>`}
+              <span class="wild-lv num">${lvText}</span>
+              <span class="wild-pct num">${pct}%</span>
+            </li>`;
+          })}
+        </ul>
+      </div>`;
+    })}
+  </section>`;
 }

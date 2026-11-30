@@ -239,7 +239,24 @@ function readGen3(m, read, maps, entry, ctx = {}) {
   const idx = ctx.rom?.gen === 3 ? gen3Index(ctx.rom) : null;
   if (idx && idx.get(events) !== sec) return null;
   // 0xD5+ = MAPSEC_NONE / dynamic (Emerald), 0xC5+ in FireRed/LeafGreen are special sections
-  return sec < 0xd5 ? { id: sec, map: sec } : null;
+  if (sec >= 0xd5) return null;
+  // exact mapGroup.mapNum from SaveBlock1 (distinguishes sub-maps sharing a MAPSEC, e.g. Granite Cave 1F vs B1F)
+  let mapKey;
+  const at = entry?.saveBlock1Pos ? hex(entry.saveBlock1Pos) : 0;
+  let sb1 = entry?.world?.saveBlock1 ? hex(entry.world.saveBlock1) : 0;
+  if (!sb1) {
+    const ptrAddr = entry?.world?.saveBlock1Ptr ? hex(entry.world.saveBlock1Ptr)
+      : entry?.saveBlockPtrs?.sb1 ? hex(entry.saveBlockPtrs.sb1) : 0;
+    const p = ptrAddr ? read(ptrAddr, 4) : null;
+    sb1 = ok(p, 4) ? u32le(p, 0) : 0;
+  }
+  if (sb1 >= 0x02000000 && sb1 + at + 6 <= 0x02040000) {
+    const loc = read(sb1 + at, 6);
+    if (ok(loc, 6) && !loc.every((v) => v === 0) && loc[4] < 64 && loc[5] < 200) {
+      mapKey = `${loc[4]}.${loc[5]}`;
+    }
+  }
+  return { id: sec, map: sec, ...(mapKey ? { mapKey } : {}) };
 }
 
 // Gen 4 engines: where LocalFieldData/FieldOverworldState keeps the current map id in the save data (see maps.json

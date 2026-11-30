@@ -21,8 +21,9 @@ import { PlayHome } from './playhome.mjs';
 import { PartyGrid } from './party.mjs';
 import { PartnerScreens, PartnerTiles, usePartnerLayout, useScreenShare } from './partnerscreen.mjs';
 import { StatePanel, SaveAge, useSaveGuard, describeState, stateInfo, slotName, SHOT, MANUAL_SLOTS, AUTO_SLOT, otherCoreText } from './savestates.mjs';
-import { RunStrip, LinkedPairs, GroupTrack, BattlePanel, RulesDrawer, useBattlePanelPrefs, isLegendary } from './session-info.mjs';
-import { LocationSign, readHere, nextHere, areaOfHere, musicInfo, loadRomLocations, romSpeciesNow, romDataReady, romWramNow, romMaps3Now, romOwnNow, romDataNow, resetRomData } from './location.mjs';
+import { RunStrip, LinkedPairs, GroupTrack, BattlePanel, WildPanel, RulesDrawer, useBattlePanelPrefs, useWildPanelCollapsed, isLegendary } from './session-info.mjs';
+import { LocationSign, readHere, nextHere, areaOfHere, musicInfo, loadRomLocations, romSpeciesNow, romDataReady, romWramNow, romMaps3Now, romOwnNow, romDataNow, romWildNow, resetRomData } from './location.mjs';
+import { wildForLocation } from '/shared/live/romwild.mjs';
 import { FeatureCheck, romFeatures } from '/shared/live/features.mjs';
 import { gymCapsFamily } from '/shared/routes.mjs';
 import { applyDsWideRam } from '../lib/dswide.mjs';
@@ -372,6 +373,8 @@ export function GameSession({ session, mode }) {
   const setMine = (m) => setMineState((prev) => (JSON.stringify(prev) === JSON.stringify(m) ? prev : m));
   const [battle, setBattleState] = useState(null); // what's on the other side right now (readLiveBattle)
   const [here, setHere] = useState(null); // where the player is right now (location.mjs readHere)
+  const [romWild, setRomWild] = useState(null); // wild encounter tables read from the ROM (romwild.mjs)
+  const [wildCollapsed, setWildCollapsed] = useWildPanelCollapsed();
   // what souldew has confirmed it can read in this game (shared/live/features.mjs) – held items and moves only once
   // they all have names
   const [features, setFeatures] = useState(null);
@@ -1092,7 +1095,8 @@ export function GameSession({ session, mode }) {
       const { T, addresses } = tables;
       entry = findEntry(addresses, { platform: target.system === 'gbc' ? 'gbc' : target.system, code: target.code, title: target.title });
       // the ROM's own place names and map → location step (randomized games, other languages, hacks, Gen 5)
-      if (entry) loadRomLocations(target.rom);
+      if (entry) loadRomLocations(target.rom).then(() => { if (!stopped) setRomWild(romWildNow()); });
+      else setRomWild(null);
       setLiveState({ status: entry ? 'searching' : 'unsupported', entry: entry?.name });
       liveRef.current = { entry, state };
       setCheatGame(cheatsFor(entry).join(','));
@@ -1235,6 +1239,8 @@ export function GameSession({ session, mode }) {
             // (again when the ROM's data came only on a later try – the server couldn't read the file at first)
             if (romDataReady() && (!fc || fcOwn !== romOwnNow())) {
               fcOwn = romOwnNow();
+              const wNow = romWildNow();
+              setRomWild((p) => (p === wNow ? p : wNow));
               const rd = romDataNow();
               const curatedCaps = /^IP[KG]/.test(String(target.code || '')) || (!!rd?.vanilla && !!gymCapsFamily(target.gameId));
               fc = new FeatureCheck(romFeatures(rd, addresses, { curatedCaps }));
@@ -1524,6 +1530,7 @@ export function GameSession({ session, mode }) {
       revealer.current.releaseAll();
       revealRef.current?.(null);
       resetRomData(); // (this game's types and species names end with its session)
+      setRomWild(null);
       clearInterval(autoTimer);
       clearInterval(songTimer);
       clearInterval(raidTimer);
@@ -2403,9 +2410,13 @@ ${!target.link && html`          ${btn(paused ? 'resume' : 'pause', t('keys.paus
   const raidSec = raidShown && { id: 'raid', label: t('raid.title', 'Raid'), icon: 'bolt', node: html`<${RaidDock} species=${battle?.kind === 'trainer' ? battle.enemy?.species : null} gen=${gameGen} />`, dot: raidShown.asks ? 'warn' : 'live' };
   const placeSec = { id: 'place', label: t('dock.place', 'Place and rules'), icon: 'map', node: placeEl,
     dot: capNow?.state === 'over' ? 'bad' : capNow?.state === 'at' || capNow?.state === 'near' || slow || ffHint ? 'warn' : '' };
+  const wildEl = romWild && here && wildForLocation(romWild, here) && html`<${WildPanel} wild=${romWild} here=${here} gen=${gameGen} isRun=${isRun}
+    collapsed=${wildCollapsed} onToggle=${() => setWildCollapsed((v) => !v)} />`;
+  const wildSec = wildEl && { id: 'wild', label: t('wild.title', 'Wild Pokémon'), icon: 'search', node: wildEl };
   const sections = [
     raidSec,
     ...(side === 'bottom' ? [placeSec, linkSec] : [linkSec, placeSec]),
+    wildSec,
     battleEl && { id: 'battle', label: t('battle.title', 'Battle'), icon: 'bolt', node: battleEl, dot: 'live' },
     { id: 'team', label: groups ? t('pairs.titleGroup', 'Linked groups') : t('play.yourTeam', 'Your team'), icon: groups ? 'link' : 'ball',
       node: html`<div class="screen dock-screen">${teamEl}</div>` },

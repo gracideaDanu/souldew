@@ -442,3 +442,28 @@ label.check input:disabled + span { color: var(--ink-2); }
   .rule-row .rr-text { flex: none; }
   .rule-row .rr-ctl .seg { display: grid; width: 100%; grid-auto-columns: minmax(0, 1fr); }
 }
+
+/* Wild encounter helper (web/views/session-info.mjs WildPanel) */
+.wild-panel { display: grid; gap: 8px; padding: 10px 12px; border-radius: var(--r-l); background: var(--shell-2); border: 1px solid var(--edge); }
+.wild-panel.collapsed { gap: 0; padding: 7px 10px; }
+.wild-place { flex: 1; min-width: 0; font-size: 11px; color: var(--ink-3); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wild-badge { margin-left: auto; font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.wild-variants { display: flex; flex-wrap: wrap; gap: 4px; }
+.wild-v { flex: 1 1 auto; padding: 3px 6px; border: 1px solid var(--edge); border-radius: 99px; background: var(--shell-3); color: var(--ink-2); font-size: 11px; cursor: pointer; text-align: center; }
+.wild-v:hover, .wild-v:focus-visible { color: var(--ink); border-color: var(--edge-hi); }
+.wild-v.on { background: color-mix(in srgb, var(--p1) 18%, transparent); border-color: color-mix(in srgb, var(--p1) 55%, transparent); color: var(--ink); font-weight: 500; }
+.wild-empty { margin: 0; padding: 4px 0; }
+.wild-group { display: grid; gap: 4px; }
+.wild-group h4 { margin: 0; font-size: 11.5px; font-weight: 500; color: var(--ink-2); }
+.wild-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.wild-list[hidden] { display: none; }
+.wild-row { display: flex; align-items: center; gap: 5px; min-width: 0; min-height: 26px; padding: 1px 4px; border-radius: var(--r-s); font-size: 12px; }
+.wild-row + .wild-row { margin-top: 0; }
+.wild-row .sprite { display: block; flex: none; line-height: 0; }
+.wild-row .sprite img { width: 28px; height: 28px; margin: -2px -2px -2px -3px; }
+.wild-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.wild-row.dupe { opacity: .6; }
+.wild-row.dupe .wild-name { color: var(--ink-3); }
+.wild-dupe { flex: none; font-size: 9.5px; padding: 0 5px; border-radius: 99px; background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn-ink); }
+.wild-lv { flex: none; font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.wild-pct { flex: none; min-width: 34px; text-align: right; font-size: 11px; color: var(--ink-2); padding: 1px 5px; border-radius: 99px; background: var(--shell-3); }
