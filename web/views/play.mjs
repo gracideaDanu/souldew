@@ -8,8 +8,10 @@ import { t, ago } from '../lib/i18n.mjs';
 import { api } from '../lib/api.mjs';
 import { serverErrorText } from '../lib/errors.mjs';
 import { gameById, gameTitle, speciesName, hackById, itemName, moveName } from '../lib/data.mjs';
-import { players as getPlayers, live, othersOf, runMode, runSection, runStateId, isTogether, missedQuestion, openAreas, markMissed, locationChoices, areaForCatch, genOfRun, profileOf, rules as getRules, logCheat, logWagerPaid, slotsOf, levelCap, pairState, areaName, dupeOf, areaForPlace, encounter, beforeBalls, wildBattleVerdict, blockedCatchFromInbox, WILD_CATCH_WINDOW } from '../lib/run.mjs';
+import { players as getPlayers, live, othersOf, runMode, runSection, runStateId, isTogether, missedQuestion, openAreas, markMissed, locationChoices, areaForCatch, genOfRun, profileOf, rules as getRules, logCheat, logWagerPaid, slotsOf, levelCap, pairState, areaName, dupeOf, areaForPlace, encounter, beforeBalls, wildBattleVerdict, blockedCatchFromInbox, deadPartyTargets, WILD_CATCH_WINDOW } from '../lib/run.mjs';
 import { findEntry, readLiveParty, readLiveBattle, playerBattle, withBattleHp, confirmFaints, inBattleFlag, LiveTables, expandedEntry } from '/shared/live/parse.mjs';
+import { autoBoxSupported, autoBoxPlan, autoBoxMon, AUTO_BOX_SETTLE_MS } from '/shared/live/autobox.mjs';
+import { deadPartyMode } from '/shared/rules.mjs';
 import { applyCheat, cheatsFor, cheatBlock, cheatAllowed, bagLayoutKey, CHEATS, readBalls, locateCtrBag } from '/shared/live/cheats.mjs';
 import { CheatMenu, cheatConfirmText, cheatDoneText, cheatFailText } from './cheatmenu.mjs';
 import { DeathReveal, effectiveSpeed } from '../lib/reveal.mjs';
@@ -454,6 +456,15 @@ export function GameSession({ session, mode }) {
   const boxBaselineRef = useRef(false);
   const freshKeysRef = useRef(new Map());
   const dismissedGuardRef = useRef(new Set());
+  const [autoBoxUndo, setAutoBoxUndo] = useState(null); // { mode, monLabel, monKey, box, slot, backup }
+  const autoBoxUndoRef = useRef(null);
+  autoBoxUndoRef.current = autoBoxUndo;
+  const autoBoxBusyRef = useRef(false);
+  const autoBoxSkippedRef = useRef(new Map());
+  const autoBoxTriesRef = useRef(new Map());
+  const autoBoxModeRef = useRef('off');
+  const autoBoxTimerRef = useRef(null);
+  const lastPartyLenRef = useRef(0);
   const monKeys = useRef(null);
   const missedTr = useRef(null);
   if (!missedTr.current) missedTr.current = new MissedTracker();
@@ -1152,10 +1163,19 @@ export function GameSession({ session, mode }) {
       let lastBalls = 0; // when the bag was last looked at for Poké Balls
       let inWildBattle = false;
       let guardSeq = 0;
+      let wasBattle = false;
+      let battleEndedAt = 0;
       guardStateRef.current = null;
       boxBaselineRef.current = false;
       freshKeysRef.current.clear();
       dismissedGuardRef.current.clear();
+      clearTimeout(autoBoxTimerRef.current);
+      autoBoxBusyRef.current = false;
+      autoBoxSkippedRef.current.clear();
+      autoBoxTriesRef.current.clear();
+      autoBoxModeRef.current = 'off';
+      lastPartyLenRef.current = 0;
+      setAutoBoxUndo(null);
       setCatchGuard(null);
       setFeatures(null);
       const tick = () => {
@@ -1373,6 +1393,96 @@ export function GameSession({ session, mode }) {
               }
               // (an ended run takes no snapshots: what is held is still revealed as it comes due)
               if (isRun) revealRef.current?.(shown.held);
+              const inBattleNow = !!seen || !!fight || inBattleFlag(ent, e.read);
+              if (inBattleNow) {
+                wasBattle = true;
+                if (autoBoxUndoRef.current) {
+                  clearTimeout(autoBoxTimerRef.current);
+                  setAutoBoxUndo(null);
+                }
+              } else if (wasBattle) {
+                wasBattle = false;
+                battleEndedAt = now;
+              }
+              const deadMode = isRun && ctx?.doc && ctx.manifest ? deadPartyMode(getRules(ctx.doc, ctx.manifest).autoBoxDead) : 'off';
+              if (deadMode !== autoBoxModeRef.current) {
+                autoBoxModeRef.current = deadMode;
+                autoBoxSkippedRef.current.clear();
+                autoBoxTriesRef.current.clear();
+              }
+              if (party.length > lastPartyLenRef.current) {
+                for (const [k, why] of autoBoxSkippedRef.current) if (why === 'lastMon') autoBoxSkippedRef.current.delete(k);
+              }
+              for (const [k, why] of autoBoxSkippedRef.current) {
+                if (why === 'heldItem') {
+                  const cur = party.find((m) => m?.key === k);
+                  if (cur && !cur.item) autoBoxSkippedRef.current.delete(k);
+                }
+              }
+              lastPartyLenRef.current = party.length;
+              const deadSkipText = (err, label, modeNow) => (err === 'heldItem'
+                ? t('play.autoReleaseHeldItem', '{mon} wasn’t auto-released – take its held item first.', { mon: label })
+                : err === 'lastMon'
+                  ? (modeNow === 'release'
+                    ? t('play.autoReleaseLastMon', '{mon} couldn’t be released – it’s your last living Pokémon.', { mon: label })
+                    : t('play.autoBoxLastMon', '{mon} couldn’t be moved to the PC – it’s your last living Pokémon.', { mon: label }))
+                  : t('play.autoBoxPcFull', 'Couldn’t auto-box {mon} – all open PC boxes are full.', { mon: label }));
+              if (isRun && deadMode !== 'off' && !inBattleNow && !target.link && !linkedGame && !catchGuardRef.current && !pendingRef.current && !autoBoxBusyRef.current
+                && (!battleEndedAt || now - battleEndedAt >= AUTO_BOX_SETTLE_MS) && ctx?.doc && ctx.manifest && ctx.me && autoBoxSupported(ent, TT)) {
+                const targets = deadPartyTargets(ctx.doc, ctx.manifest, ctx.me, party)
+                  .filter((x) => !shown.held.has(x.key) && !autoBoxSkippedRef.current.has(x.key));
+                if (targets.length) {
+                  const boxTarget = targets[0];
+                  const label = boxTarget.mon.nickname || speciesName(boxTarget.mon.species);
+                  const pre = autoBoxPlan(ent, e.read, state, TT, boxTarget.key, { mode: deadMode });
+                  if (pre.error === 'lastMon' || pre.error === 'pcFull' || pre.error === 'heldItem') {
+                    autoBoxSkippedRef.current.set(boxTarget.key, pre.error);
+                    flash(deadSkipText(pre.error, label, deadMode), 3500);
+                  } else if (pre.error === 'ambiguous') {
+                    autoBoxSkippedRef.current.set(boxTarget.key, 'fail');
+                  } else if (pre.ok) {
+                    const runModeNow = deadMode;
+                    autoBoxBusyRef.current = true;
+                    (async () => {
+                      try {
+                        const fast = typeof e.fresh === 'function' && typeof e.writeChecked === 'function';
+                        const backup = await Promise.resolve(e.getState?.()).catch(() => null);
+                        if (stopped) return;
+                        if (fast) await e.fresh().catch(() => false);
+                        if (stopped || inBattleFlag(ent, e.read)) return;
+                        const boxRes = await autoBoxMon(ent, { read: e.read, write: fast ? e.writeChecked : e.write, ...(fast ? { fresh: e.fresh } : {}) }, state, TT, boxTarget.key, { mode: runModeNow });
+                        if (stopped) return;
+                        if (boxRes.ok) {
+                          autoBoxTriesRef.current.delete(boxTarget.key);
+                          clearTimeout(autoBoxTimerRef.current);
+                          if (runModeNow === 'release') {
+                            diag('live', { type: 'autoRelease', game: ent.id, gen: ent.gen });
+                            setAutoBoxUndo({ mode: 'release', monLabel: label, monKey: boxTarget.key, backup: backup?.length ? backup : null });
+                          } else {
+                            diag('live', { type: 'autoBox', game: ent.id, gen: ent.gen, box: boxRes.box + 1, slot: boxRes.slot + 1 });
+                            setAutoBoxUndo({ mode: 'box', monLabel: label, monKey: boxTarget.key, box: boxRes.box + 1, slot: boxRes.slot + 1, backup: backup?.length ? backup : null });
+                          }
+                          autoBoxTimerRef.current = setTimeout(() => setAutoBoxUndo(null), 12000);
+                        } else if (boxRes.error === 'write') {
+                          if (backup?.length) await Promise.resolve(e.loadState?.(backup)).catch(() => {});
+                          const tries = (autoBoxTriesRef.current.get(boxTarget.key) || 0) + 1;
+                          autoBoxTriesRef.current.set(boxTarget.key, tries);
+                          if (tries >= 3) autoBoxSkippedRef.current.set(boxTarget.key, 'fail');
+                        } else if (boxRes.error === 'lastMon' || boxRes.error === 'pcFull' || boxRes.error === 'heldItem') {
+                          autoBoxSkippedRef.current.set(boxTarget.key, boxRes.error);
+                          flash(deadSkipText(boxRes.error, label, runModeNow), 3500);
+                        } else if (boxRes.error === 'busy' || boxRes.error === 'torn') {
+                          const tries = (autoBoxTriesRef.current.get(boxTarget.key) || 0) + 1;
+                          autoBoxTriesRef.current.set(boxTarget.key, tries);
+                          if (tries >= 5) autoBoxSkippedRef.current.set(boxTarget.key, 'fail');
+                        }
+                      } finally {
+                        autoBoxBusyRef.current = false;
+                      }
+                    })();
+                  }
+                }
+              }
               // the first Poké Balls in the bag start the run's rules for this player (outside battles: the bag is
               // the game's own then; every 3 s – a few bytes, or a bag block on the 3DS)
               const bw = ballsRef.current;
@@ -1400,6 +1510,12 @@ export function GameSession({ session, mode }) {
       stopped = true;
       guardStateRef.current = null;
       freshKeysRef.current.clear();
+      clearTimeout(autoBoxTimerRef.current);
+      autoBoxBusyRef.current = false;
+      autoBoxSkippedRef.current.clear();
+      autoBoxTriesRef.current.clear();
+      autoBoxModeRef.current = 'off';
+      setAutoBoxUndo(null);
       setCatchGuard(null);
       offLast?.();
       if (payRef.current) payRef.current = null;
@@ -1995,6 +2111,28 @@ export function GameSession({ session, mode }) {
     }
     focusGame();
   };
+  const undoAutoBox = () => {
+    const u = autoBoxUndoRef.current;
+    const e = emu();
+    if (!u || !u.backup || !e?.ready) return;
+    clearTimeout(autoBoxTimerRef.current);
+    autoBoxSkippedRef.current.set(u.monKey, 'undo');
+    setAutoBoxUndo(null);
+    Promise.resolve(e.loadState(u.backup)).catch(() => false).then((ok) => {
+      if (ok === false) {
+        flash(u.mode === 'release'
+          ? t('play.autoReleaseUndoFailed', 'Couldn’t undo auto-release.')
+          : t('play.autoBoxUndoFailed', 'Couldn’t undo auto-box.'), 2500);
+      } else {
+        payRef.current?.restarted();
+        revealNow();
+        flash(u.mode === 'release'
+          ? t('play.autoReleaseUndone', 'Auto-release undone')
+          : t('play.autoBoxUndone', 'Auto-box undone'), 2000);
+      }
+      focusGame();
+    });
+  };
 
   const gameGen = liveGen || GEN[target.system] || null;
   const full = mode === 'full';
@@ -2066,6 +2204,13 @@ export function GameSession({ session, mode }) {
               <span class="grow">${cheatConfirmText(confirmCheat)} ${isRun && !solo ? t('cheat.confirmRun', 'Everyone in the run sees it in the log.') : isRun ? t('cheat.confirmSolo', 'It goes into the run’s log.') : ''}</span>
               <button class="btn small primary" onClick=${doCheat}>${t('cheat.add', 'Add')}</button>
               <button class="btn small ghost" data-pad-back onClick=${() => { setConfirmCheat(null); focusGame(); }}>${t('common.cancel', 'Cancel')}</button>
+            </div>`}
+            ${autoBoxUndo && !catchGuard && !pendingLoad && !confirmReset && !confirmCheat && !asked && html`<div class="screen-confirm" role="status" aria-live="polite" onClick=${(e) => e.stopPropagation()}>
+              <span class="grow">${autoBoxUndo.mode === 'release'
+                ? t('play.autoReleaseDone', '{mon} was released.', { mon: autoBoxUndo.monLabel })
+                : t('play.autoBoxMoved', '{mon} moved to Box {box}.', { mon: autoBoxUndo.monLabel, box: autoBoxUndo.box })}</span>
+              ${autoBoxUndo.backup && html`<button class="btn small ghost" onClick=${undoAutoBox}>${t('play.autoBoxUndo', 'Undo')}</button>`}
+              <button class="btn small primary" data-pad-back onClick=${() => { clearTimeout(autoBoxTimerRef.current); setAutoBoxUndo(null); focusGame(); }}>${t('play.autoBoxOk', 'OK')}</button>
             </div>`}
             ${ctrFail && html`<${CtrFailed} fail=${ctrFail} target=${target} onClose=${actions.close} />`}
           </div>

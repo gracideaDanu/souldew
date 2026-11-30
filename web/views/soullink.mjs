@@ -15,15 +15,14 @@ import { pairMate } from '/shared/pair-titles.mjs';
 import { ALL_SLOTS, slotsOf, runMode, runSection, othersOf, defaultRunName } from '/shared/slots.mjs';
 import { NewTogether, TogetherJoinStep, TogetherBoard, TogetherIntro } from './playtogether.mjs';
 import { NUZLOCKE_RULES, joinNames, shinyNote } from '../lib/run.mjs';
-import { NEW_RUN_RULES } from '/shared/rules.mjs';
 import { suggestSlot } from '../lib/invitecode.mjs';
 import { Board, InviteBody } from './board.mjs';
 import { JoinCode } from './invitecode.mjs';
-import { NuzlockeRules, TypeHelpRule, LivesRule, SoulLinkRules, SoulLinkAuto, CatchGuardRule, RulesSummary, BallsRule, LinkRules, GiftRule, RaidRules } from './nuzrules.mjs';
+import { NuzlockeRules, TypeHelpRule, LivesRule, SoulLinkRules, SoulLinkAuto, CatchGuardRule, AutoBoxRule, RulesSummary, BallsRule, LinkRules, GiftRule, RaidRules } from './nuzrules.mjs';
 import { RAID_SYSTEMS } from '/shared/live/raidhp.mjs';
 import { linkUnavailable } from '/shared/link.mjs';
 import { soulLinkRulesFrom, hostSlotOf } from '/shared/hostrules.mjs';
-import { rulesWithDefaults } from '/shared/rules.mjs';
+import { rulesWithDefaults, NEW_RUN_RULES, deadPartyMode } from '/shared/rules.mjs';
 import { useAccount, useFriends } from '../lib/account.mjs';
 import { acceptInvite } from '../lib/friendinvite.mjs';
 import { FindPartnerLink } from './findpartner.mjs';
@@ -625,7 +624,7 @@ function NewRun({ gameId, hackId, patchPick, romPick, friendPick, from, mode: se
   const [count, setCount] = useState(from && !solo ? Math.max(2, slotsOf(from).length) : 2);
   const slots = ALL_SLOTS.slice(0, solo ? 1 : count);
   // a restarted Nuzlocke keeps its rules; a SoulLink's rules don't fit a Nuzlocke (and the other way round)
-  const [nzRules, setNzRules] = useState(() => (from && runMode(from) === 'nuzlocke' && from.rules ? { ...NUZLOCKE_RULES, ...from.rules } : { ...NUZLOCKE_RULES }));
+  const [nzRules, setNzRules] = useState(() => (from && runMode(from) === 'nuzlocke' && from.rules ? { ...NUZLOCKE_RULES, ...from.rules, autoBoxDead: deadPartyMode(from.rules.autoBoxDead) } : { ...NUZLOCKE_RULES }));
   // the battle helper's type matchups (a restart keeps the old run's choice)
   const [typeHelp, setTypeHelp] = useState(() => from?.rules?.typeHelp !== false);
   // nothing counts before the first Poké Balls – on for a new run (a restart keeps an old run's "off")
@@ -899,6 +898,7 @@ function NewRun({ gameId, hackId, patchPick, romPick, friendPick, from, mode: se
         <${NuzlockeRules} variant="wizard" value=${nzRules} onChange=${(patch) => setNzRules((v) => ({ ...v, ...patch }))} />
         <div class="rule-sep"><${BallsRule} value=${startAtBalls} players=${1} onChange=${setStartAtBalls} /></div>
         <div class="rule-sep"><${CatchGuardRule} value=${!!nzRules.blockUsedCatches} onChange=${(v) => setNzRules((x) => ({ ...x, blockUsedCatches: v }))} /></div>
+        <div class="rule-sep"><${AutoBoxRule} value=${deadPartyMode(nzRules.autoBoxDead)} onChange=${(v) => setNzRules((x) => ({ ...x, autoBoxDead: v }))} /></div>
         <div class="rule-sep"><${TypeHelpRule} value=${typeHelp} solo=${true} onChange=${setTypeHelp} /></div>
         <div class="rule-sep"><${LivesRule} variant="wizard" value=${lives.lives} pool=${lives.livesPool} players=${1} onChange=${(patch) => setLives((v) => ({ ...v, ...patch }))} /></div>`
         : html`<p class="small muted">${count > 2 ? t('new.rulesHostGroup', 'You’re the host: these rules apply to all of you, and only you can change them later (board › Rules). Every change shows up in the log for everyone.')

@@ -43,7 +43,7 @@ const build = (o = {}) => buildRun({ romId: ROM, randomize: false, config: {}, p
 /** The host's own rules – every rule off its default. */
 const MINE = {
   typeClause: 'party', dupes: 'both', missedDupes: true, failKillsPair: false, shinyClause: false, gifts: 'free', levelCaps: false,
-  cheats: true, cheatSet: 'balls,money', lives: 3, livesPool: 'player', typeHelp: false, autoAssign: false, blockUsedCatches: true, autoDeath: false, startAtBalls: false,
+  cheats: true, cheatSet: 'balls,money', lives: 3, livesPool: 'player', typeHelp: false, autoAssign: false, blockUsedCatches: true, autoDeath: false, autoBoxDead: 'release', startAtBalls: false,
   linkTrades: 'off', linkBattles: 'on', linkBattleDeaths: true, linkWagers: 'off', linkWagerCap: 5000, itemGifts: 'off', raids: 'off', raidDeaths: false,
   saveImports: true,
 };
@@ -183,7 +183,7 @@ test('the join page shows the run’s rules before joining', () => {
   assert.ok(join.slice(at).includes("<${RulesSummary} rules=${rulesWithDefaults(pack.rules, 'soullink')} players=${slots.length} />"));
   const shown = text(UI.RulesSummary({ rules: rulesWithDefaults(MINE, 'soullink'), players: 2 }));
   for (const s of ['Type rule', 'Per player', 'Dupes clause', 'For both · fled ones count too', 'Missed encounter costs the pair', 'Shiny clause',
-    'Gifts & eggs', 'Free extra', 'Level caps', 'Cheats', 'Poké Balls and Ultra Balls, Money', 'Lives', '3 per player', 'Type matchup help', 'Block catches on used areas']) assert.ok(shown.includes(s), s);
+    'Gifts & eggs', 'Free extra', 'Level caps', 'Cheats', 'Poké Balls and Ultra Balls, Money', 'Lives', '3 per player', 'Type matchup help', 'Block catches on used areas', 'After a Pokémon dies (Gen 3–5)', 'Release']) assert.ok(shown.includes(s), s);
   // every cheat: "Allowed"; a run from before 3.0: its two
   assert.ok(text(UI.RulesSummary({ rules: rulesWithDefaults({ ...MINE, cheatSet: 'all' }, 'soullink'), players: 2 })).includes('Allowed'));
   assert.ok(text(UI.RulesSummary({ rules: rulesWithDefaults({ ...MINE, cheatSet: undefined }, 'soullink'), players: 2 })).includes('Rare Candies, Max Repels'));
@@ -472,6 +472,7 @@ test('every change of the host goes to the log, in clear words', () => {
     'rule p1 turned on “Allow importing a save file” for everyone',
     'rule p1 turned on “Block catches on already-used areas” for everyone',
     'rule p1 turned on “Fled or knocked-out encounters count as dupes” for everyone',
+    'rule p1 set “After a Pokémon dies (Gen 3–5)” to Release for everyone',
     'rule p1 turned on “Losing a link battle counts as deaths” for everyone',
     'rule p1 turned the type matchup help off for everyone',
   ].sort());

@@ -15,6 +15,7 @@ export const DEFAULT_RULES = {
   autoAssign: true,
   blockUsedCatches: false,
   autoDeath: true,
+  autoBoxDead: 'off',
   sounds: true,
   cheats: false, // the play screen's cheats (items into the bag, money) – off until the run allows them; every use goes to the log
   // which of them (cheatGroups): 'all', or the groups allowed, comma-separated – the host's in a SoulLink. null: a run
@@ -111,7 +112,7 @@ export const RULE_PRESETS = {
   classic: CLASSIC,
   hardcore: { ...CLASSIC, levelCaps: 'strict', noBattleItems: true, setMode: true },
 };
-export const NUZLOCKE_RULES = { ...CLASSIC, autoAssign: true, blockUsedCatches: false, sounds: true };
+export const NUZLOCKE_RULES = { ...CLASSIC, autoAssign: true, blockUsedCatches: false, autoBoxDead: 'off', sounds: true };
 
 // "Play together" (mode 'together', shared/playtogether.mjs): the players' own games, no challenge. The host decides
 // only what the players can do together (TOGETHER_RULE_KEYS); everything a challenge counts is off for good
@@ -120,7 +121,7 @@ export const NUZLOCKE_RULES = { ...CLASSIC, autoAssign: true, blockUsedCatches: 
 export const TOGETHER_RULE_KEYS = ['linkTrades', 'linkBattles', 'linkWagers', 'linkWagerCap', 'raids', 'itemGifts', 'cheats', 'cheatSet', 'typeHelp'];
 export const TOGETHER_FIXED = {
   typeClause: 'off', dupes: 'off', missedDupes: false, shinyClause: false, gifts: 'free', giftsCount: false, levelCaps: false,
-  failKillsPair: false, autoAssign: false, blockUsedCatches: false, autoDeath: false, lives: 0, livesPool: 'shared', startAtBalls: false,
+  failKillsPair: false, autoAssign: false, blockUsedCatches: false, autoDeath: false, autoBoxDead: 'off', lives: 0, livesPool: 'shared', startAtBalls: false,
   // a link battle or a raid is just for fun: nothing that goes down there "dies" – nothing ever does in this mode
   linkBattleDeaths: false, raidDeaths: false,
   // the save is the player's own library save (shared/playtogether.mjs › save model): importing one is done in the
@@ -130,6 +131,13 @@ export const TOGETHER_FIXED = {
 };
 /** A new Play together's host choices: everything together is on (wagers and gifts too), cheats off until the host says. */
 export const togetherDefaults = () => Object.fromEntries(TOGETHER_RULE_KEYS.map((k) => [k, k === 'cheatSet' ? 'all' : DEFAULT_RULES[k]]));
+
+/** Canonical mode for `autoBoxDead`: 'off' | 'box' | 'release' (old boolean true → 'box', false/null → 'off'). */
+export function deadPartyMode(v) {
+  if (v === 'box' || v === true) return 'box';
+  if (v === 'release') return 'release';
+  return 'off';
+}
 
 /** The run's rules: the stored `rules` over the defaults of its mode ('soullink' | 'nuzlocke' | 'together'). */
 export function rulesWithDefaults(stored, mode) {
@@ -143,6 +151,7 @@ export function rulesWithDefaults(stored, mode) {
   // `giftsCount` (true/false) came first; `gifts` is the same rule with a third option
   if (s.gifts === undefined && s.giftsCount !== undefined) r.gifts = s.giftsCount ? 'area' : 'free';
   r.giftsCount = r.gifts !== 'free';
+  r.autoBoxDead = deadPartyMode(r.autoBoxDead);
   // the host's signature of a SoulLink's rules (shared/hostrules.mjs) is no rule
   delete r.rev;
   delete r.sig;

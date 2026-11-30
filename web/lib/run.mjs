@@ -6,7 +6,7 @@ import { gen4data, speciesName, pokeapi, giftItemName, itemNameByKey, gameById a
 import { t, currentLang } from './i18n.mjs';
 import { ALL_SLOTS, slotsOf, runMode, isNuzlocke, isTogether, othersOf, runSection } from '/shared/slots.mjs';
 import { gameInfo, cleanGameInfo } from '/shared/playtogether.mjs';
-import { DEFAULT_RULES, RULE_PRESETS, NUZLOCKE_RULES, rulesWithDefaults, cheatGroups } from '/shared/rules.mjs';
+import { DEFAULT_RULES, RULE_PRESETS, NUZLOCKE_RULES, rulesWithDefaults, cheatGroups, deadPartyMode } from '/shared/rules.mjs';
 import { CHEATS, cheatAllowed } from '/shared/live/cheats.mjs';
 import { placeName } from '/shared/live/location.mjs';
 import { moneyText } from '/shared/linkbattle.mjs';
@@ -664,6 +664,11 @@ const choiceLabels = (n) => ({
   dupes: [msg('rules.dupes', 'Dupes clause'), { off: msg('rules.off', 'Off'), player: msg('rules.perPlayer', 'Per player'),
     both: n > 2 ? msg('rules.forAll', 'For everyone') : msg('rules.forBoth', 'For both') }],
   gifts: [msg('nzr.gifts', 'Gifts & eggs'), { area: msg('nzr.optArea', 'Count as the area'), free: msg('nzr.optFree', 'Free extra'), banned: msg('nzr.optBanned', 'Not allowed') }],
+  autoBoxDead: [msg('rules.autoBoxDead', 'After a Pokémon dies (Gen 3–5)'), {
+    off: msg('rules.off', 'Off'),
+    box: msg('rules.autoBoxOptBox', 'Move to PC'),
+    release: msg('rules.autoBoxOptRelease', 'Release'),
+  }],
 });
 
 /**
@@ -1222,6 +1227,26 @@ export function blockedCatchFromInbox(doc, manifest, rd, slot, inbox, { freshKey
     return { mon: it.mon, area: it.guess, place, existing: enc || null };
   }
   return null;
+}
+
+/**
+ * Dead Pokémon currently sitting in `slot`'s live party when `autoBoxDead` is `'box'` or `'release'`. Includes linked
+ * SoulLink partners killed by another player and dead bonus (`extra:<slot>:`) Pokémon.
+ */
+export function deadPartyTargets(doc, manifest, slot, party) {
+  if (!doc || !manifest || !slot || !Array.isArray(party) || !party.length || isTogether(manifest) || doc.get('run:status', null)) return [];
+  if (deadPartyMode(rules(doc, manifest).autoBoxDead) === 'off') return [];
+  const deadKeys = new Map();
+  for (const a of progression(doc, manifest)) {
+    if (a.kind !== 'area') continue;
+    if (pairState(doc, a.key, manifest).state !== 'dead') continue;
+    const enc = encounter(doc, a.key, slot);
+    if (enc?.key) deadKeys.set(enc.key, { area: a.key });
+  }
+  for (const [key, x] of Object.entries(doc.scan(`extra:${slot}:`))) {
+    if (x?.dead && key) deadKeys.set(key, { area: null, extra: true });
+  }
+  return party.filter((m) => m?.key && deadKeys.has(m.key)).map((m) => ({ mon: m, key: m.key, ...deadKeys.get(m.key) }));
 }
 
 // ---------------------------------------------------------------------------
