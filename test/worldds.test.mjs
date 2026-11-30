@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import {
   dsWorldTable, dsPointers, dsWatchRanges, dsReadFrame, Displayed, project, billboard, dsPlayer, dsDrawable, dsMapKey,
   dsFacedPartner, parseBtx, btxTexture, btxSheet, findBtx, dsAvatarFrame, dsFollowerFrame, findFollowerTable,
-  findIconPalettes, dsMonIcon, dsAvatarSheets, measureTint, DS_FAMILIES,
+  findIconPalettes, dsMonIcon, dsAvatarSheets, measureTint, depthRects, DS_FAMILIES, DS_WIDE_W,
 } from '../shared/worldds.mjs';
 import { packState, unpackState, packExt, changed, Track, DIR, FAMILIES } from '../shared/world.mjs';
 
@@ -307,7 +307,7 @@ test('overworld sprites from a BTX0: textures in their frame order, the palette,
 });
 
 test('which frame shows: four per direction walking, the running half, one per direction surfing; followers two', () => {
-  const sheet = (n) => ({ frames: Array(n).fill({}) });
+  const sheet = (n, stride) => ({ frames: Array(n).fill({}), ...(stride ? { stride } : {}) });
   assert.equal(dsAvatarFrame(sheet(32), DIR.N, false, 0), 0);
   assert.equal(dsAvatarFrame(sheet(32), DIR.S, false, 0), 4);
   assert.equal(dsAvatarFrame(sheet(32), DIR.W, true, 8, 1), 9); // a step
@@ -315,6 +315,14 @@ test('which frame shows: four per direction walking, the running half, one per d
   assert.equal(dsAvatarFrame(sheet(32), DIR.E, true, 8, 2), 29); // running
   assert.equal(dsAvatarFrame(sheet(24), DIR.S, true, 8, 2, 'bike'), 5); // no running half on a bike
   assert.equal(dsAvatarFrame(sheet(4), DIR.W, true, 8, 1, 'surf'), 2);
+  // Gen 5 (3 frames per direction: stand, stepL, stand, stepR; running at +12)
+  assert.deepEqual([DIR.N, DIR.S, DIR.W, DIR.E].map((d) => dsAvatarFrame(sheet(24, 3), d, false, 0)), [0, 3, 6, 9]);
+  assert.deepEqual([0, 8, 16, 24].map((dist) => dsAvatarFrame(sheet(24, 3), DIR.S, true, dist, 1)), [3, 4, 3, 5]);
+  assert.deepEqual([0, 8, 16, 24].map((dist) => dsAvatarFrame(sheet(24, 3), DIR.E, true, dist, 1)), [9, 10, 9, 11]);
+  assert.equal(dsAvatarFrame(sheet(24, 3), DIR.E, true, 8, 2), 22);
+  assert.equal(dsAvatarFrame(sheet(24, 3), DIR.E, true, 24, 2), 23);
+  assert.equal(dsAvatarFrame(sheet(16, 3), DIR.S, true, 8, 2, 'bike'), 4);
+  assert.equal(dsAvatarFrame(sheet(4, 3), DIR.W, true, 8, 1, 'surf'), 2);
   assert.equal(dsFollowerFrame(sheet(8), DIR.E, true, 8), 7);
   assert.equal(dsFollowerFrame(sheet(8), DIR.S, false, 8), 2);
 });
@@ -440,4 +448,61 @@ test('one overlay per page: a config() while the first start still loads waits f
   assert.deepEqual(a.cfg, { n: 1 });
   assert.equal(await begin({ n: 3 }), a); // (later calls too)
   assert.equal(starts, 1);
+});
+
+test('widescreen 342x192 projection, P[5] billboard height scaling, wide depthRects, and GL compact-wide measureTint', () => {
+  const pt = SAMPLES[0];
+  const t = dsWorldTable(entry(pt.game));
+  const m = dsReadFrame(t, ram([[t.glb + 8, hexBytes(pt.glb)], [t.system + 0x2c, new Uint8Array(16)]]), null);
+  const o = hexBytes(pt.obj);
+  const pos = { x: s32at(o, 12) / 4096, y: s32at(o, 16) / 4096, z: s32at(o, 20) / 4096 };
+
+  // Center projects to exact middle of 342px screen; tile step stays 16px (not stretched by 342/256)
+  const wc = project(m, pos.x, pos.y, pos.z, { wide: true });
+  assert.ok(Math.abs(wc.x - DS_WIDE_W / 2) < 1 && Math.abs(wc.s - 1) < 1e-3);
+  const a = project(m, 136, 0, 104, { wide: true });
+  const b = project(m, 152, 0, 104, { wide: true });
+  assert.ok(Math.abs((b.x - a.x) - 16) < 1e-6);
+
+  // cx/cw = +-1 maps to 43 and 299 (inverse of GPU3D 256/342 scaling centered in 342)
+  const ortho = { P: [1, 0, 0, 0, 0, 4 / 3, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1], C: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] };
+  assert.equal(project(ortho, -1, 0, 0, { wide: true }).x, 43);
+  assert.equal(project(ortho, 1, 0, 0, { wide: true }).x, 299);
+  assert.equal(project(ortho, 0, 0, 0, { wide: true }).x, 171);
+
+  // Non-native 16:9 RAM patch (!wide, P[5]/P[0] == 16/9): height s follows P[5], width kw follows P[0]
+  const m169 = { P: [0.75, ...ortho.P.slice(1)], C: ortho.C };
+  const p169 = project(m169, 0, 0, 0);
+  const bb169 = billboard(m169, 0, 0, 0, 32, 32, 4);
+  assert.ok(Math.abs(p169.sx - 0.75 * 128) < 1e-6);
+  assert.ok(Math.abs(p169.s - (4 / 3) * 96) < 1e-6);
+  assert.ok(Math.abs(bb169.kw - p169.sx) < 1e-6 && Math.abs(bb169.k - p169.s) < 1e-6);
+
+  // Wide depthRects clips to 342 instead of 256
+  const wr = depthRects([{ x: 310, y: 50, w: 32, h: 32 }], 10, DS_WIDE_W);
+  assert.equal(wr.length, 1);
+  assert.equal(wr[0][0] + wr[0][2], DS_WIDE_W);
+
+  // OpenGL RGB565 bottom-up (fmt = 4) at 3x compact wide (1026 x 768)
+  const scale = 3;
+  const pw = DS_WIDE_W * scale;
+  const ph = 576 + 192;
+  const px = new Uint8Array(pw * ph * 2);
+  const want = [200, 160, 120];
+  const lit = [100, 120, 108]; // ~[0.5, 0.75, 0.9]
+  const rgb565 = ((Math.round((lit[0] * 31) / 255) & 31) << 11) | ((Math.round((lit[1] * 63) / 255) & 63) << 5) | (Math.round((lit[2] * 31) / 255) & 31);
+  const frame = { w: 4, h: 20, rgba: new Uint8ClampedArray(4 * 20 * 4) };
+  for (let i = 0; i < 80; i++) frame.rgba.set([...want, 255], i * 4);
+  const x0 = 290, y0 = 20;
+  for (let r = 0; r < 20; r++) {
+    for (let c = 0; c < 4; c++) {
+      const tx = (x0 + c) * scale + (scale >> 1);
+      const ty = ph - 1 - ((y0 + r) * scale + (scale >> 1));
+      px[(ty * pw + tx) * 2] = rgb565 & 0xff;
+      px[(ty * pw + tx) * 2 + 1] = rgb565 >> 8;
+    }
+  }
+  const tm = measureTint({ w: pw, h: ph, fmt: 4, px }, frame, x0, y0, null, { wide: true });
+  assert.ok(tm && tm.err < 4);
+  assert.ok(Math.abs(tm.tint[0] - 0.5) < 0.03 && Math.abs(tm.tint[1] - 0.75) < 0.03 && Math.abs(tm.tint[2] - 0.9) < 0.03);
 });

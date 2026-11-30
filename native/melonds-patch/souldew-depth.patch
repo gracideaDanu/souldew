@@ -12,6 +12,143 @@ index b0e1faf..465e089 100644
      virtual void Start3DRendering() { Rend3D->RenderFrame(); }
      virtual void Finish3DRendering() { Rend3D->FinishRendering(); }
      virtual void Restart3DRendering() { Rend3D->RestartFrame(); }
+diff --git a/src/GPU3D.h b/src/GPU3D.h
+index 73eff2f..73f1565 100644
+--- a/src/GPU3D.h
++++ b/src/GPU3D.h
+@@ -332,6 +332,8 @@ public:
+     virtual void RenderFrame() = 0;
+     virtual void FinishRendering() {}
+     virtual void RestartFrame() {};
++    virtual void SouldewKeepDepth(bool on) noexcept { (void)on; }
++    virtual int SouldewDepth(int x, int y, int w, int h, u32* out) const noexcept { (void)x; (void)y; (void)w; (void)h; (void)out; return -1; }
+ 
+     // return one scanline of the framebuffer, with X scroll applied
+     // this is used in software renderers
+diff --git a/src/GPU3D_OpenGL.cpp b/src/GPU3D_OpenGL.cpp
+index 7bd208b..49bde94 100644
+--- a/src/GPU3D_OpenGL.cpp
++++ b/src/GPU3D_OpenGL.cpp
+@@ -298,6 +298,8 @@ GLRenderer3D::~GLRenderer3D()
+     glDeleteTextures(1, &ColorBufferTex);
+     glDeleteTextures(1, &DepthBufferTex);
+     glDeleteTextures(1, &AttrBufferTex);
++    if (SouldewDepthFBO) glDeleteFramebuffers(1, &SouldewDepthFBO);
++    if (SouldewDepthTex) glDeleteTextures(1, &SouldewDepthTex);
+ 
+     glDeleteVertexArrays(1, &VertexArrayID);
+     glDeleteBuffers(1, &VertexBufferID);
+@@ -320,6 +322,7 @@ void GLRenderer3D::Reset()
+ {
+     Texcache.Reset();
+     ClearBitmapDirty = 0x3;
++    SouldewValid = false;
+ }
+ 
+ void GLRenderer3D::SetBetterPolygons(bool betterpolygons) noexcept
+@@ -1488,4 +1491,72 @@ u32* GLRenderer3D::GetLine(int line)
+     return nullptr;
+ }
+ 
++void GLRenderer3D::FinishRendering()
++{
++    if (!SouldewOn || ScaleFactor <= 0 || ScreenW <= 0 || ScreenH != 192 * ScaleFactor || !MainFramebuffer)
++        return;
++    const int dw = ScreenW / ScaleFactor;
++    if (dw <= 0 || dw > 342) return;
++
++    GLint prevRead = 0, prevDraw = 0, prevTex2D = 0, prevPackAlign = 4, prevPackRow = 0;
++    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
++    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex2D);
++    glGetIntegerv(GL_PACK_ALIGNMENT, &prevPackAlign);
++    glGetIntegerv(GL_PACK_ROW_LENGTH, &prevPackRow);
++    GLint hadScissor = 0;
++    glGetIntegerv(GL_SCISSOR_TEST, &hadScissor);
++
++    if (!SouldewDepthFBO) glGenFramebuffers(1, &SouldewDepthFBO);
++    if (!SouldewDepthTex) glGenTextures(1, &SouldewDepthTex);
++    if (SouldewW != dw)
++    {
++        glBindTexture(GL_TEXTURE_2D, SouldewDepthTex);
++        SetupDefaultTexParams(SouldewDepthTex);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, dw, 192, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
++        glBindFramebuffer(GL_FRAMEBUFFER, SouldewDepthFBO);
++        glFramebufferTexture(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, SouldewDepthTex, 0);
++        GLenum none = GL_NONE;
++        glDrawBuffers(1, &none);
++        glReadBuffer(GL_NONE);
++        SouldewW = dw;
++    }
++
++    glBindFramebuffer(GL_FRAMEBUFFER, SouldewDepthFBO);
++    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
++    {
++        glDisable(GL_SCISSOR_TEST);
++        glBindFramebuffer(GL_READ_FRAMEBUFFER, MainFramebuffer);
++        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, SouldewDepthFBO);
++        glBlitFramebuffer(0, 0, ScreenW, ScreenH, 0, 0, dw, 192, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
++        glBindFramebuffer(GL_READ_FRAMEBUFFER, SouldewDepthFBO);
++        glPixelStorei(GL_PACK_ALIGNMENT, 4);
++        glPixelStorei(GL_PACK_ROW_LENGTH, 0);
++        glReadPixels(0, 0, dw, 192, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, SouldewBuf);
++        for (int i = 0; i < dw * 192; i++)
++            SouldewBuf[i] = (SouldewBuf[i] >> 8) & 0xFFFFFFu;
++        SouldewWBuffer = GPU3D.RenderNumPolygons > 0 && GPU3D.RenderPolygonRAM[0] && GPU3D.RenderPolygonRAM[0]->WBuffer;
++        SouldewValid = true;
++    }
++
++    glPixelStorei(GL_PACK_ALIGNMENT, prevPackAlign);
++    glPixelStorei(GL_PACK_ROW_LENGTH, prevPackRow);
++    if (hadScissor) glEnable(GL_SCISSOR_TEST);
++    glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex2D);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prevRead);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prevDraw);
++}
++
++int GLRenderer3D::SouldewDepth(int x, int y, int w, int h, u32* out) const noexcept
++{
++    if (!SouldewValid || w <= 0 || h <= 0 || SouldewW <= 0) return 0;
++    for (int r = 0; r < h; r++)
++        for (int c = 0; c < w; c++)
++        {
++            const int sx = x + c, sy = y + r;
++            out[r * w + c] = (sx < 0 || sy < 0 || sx >= SouldewW || sy >= 192) ? 0xFFFFFFFFu : SouldewBuf[sy * SouldewW + sx];
++        }
++    return SouldewWBuffer ? 3 : 1;
++}
++
+ }
+diff --git a/src/GPU3D_OpenGL.h b/src/GPU3D_OpenGL.h
+index 29356ef..7e7e69d 100644
+--- a/src/GPU3D_OpenGL.h
++++ b/src/GPU3D_OpenGL.h
+@@ -43,7 +43,10 @@ public:
+     [[nodiscard]] int GetScaleFactor() const noexcept { return ScaleFactor; }
+ 
+     void RenderFrame() override;
++    void FinishRendering() override;
+     u32* GetLine(int line) override;
++    void SouldewKeepDepth(bool on) noexcept override { SouldewOn = on; if (!on) SouldewValid = false; }
++    int SouldewDepth(int x, int y, int w, int h, u32* out) const noexcept override;
+ 
+ private:
+     GLRenderer& Parent;
+@@ -161,6 +164,13 @@ private:
+     GLuint ColorBufferTex {}, DepthBufferTex {}, AttrBufferTex {};
+ 
+     GLuint MainFramebuffer {};
++
++    GLuint SouldewDepthFBO {}, SouldewDepthTex {};
++    bool SouldewOn = false;
++    bool SouldewValid = false;
++    bool SouldewWBuffer = false;
++    int SouldewW = 0;
++    u32 SouldewBuf[342 * 192] {};
+ };
+ }
+ #endif
+\ No newline at end of file
 diff --git a/src/GPU3D_Soft.cpp b/src/GPU3D_Soft.cpp
 index e620270..9b1d560 100644
 --- a/src/GPU3D_Soft.cpp
@@ -45,7 +182,7 @@ index e620270..9b1d560 100644
  
  void SoftRenderer3D::RenderFrame()
 diff --git a/src/GPU3D_Soft.h b/src/GPU3D_Soft.h
-index f6034f2..e16ab18 100644
+index f6034f2..759a45a 100644
 --- a/src/GPU3D_Soft.h
 +++ b/src/GPU3D_Soft.h
 @@ -48,6 +48,12 @@ public:
@@ -55,8 +192,8 @@ index f6034f2..e16ab18 100644
 +    // souldew (Shared World): the depth of the 3D frame on screen, kept while asked for – partners drawn over the
 +    // picture hide where the map is nearer, as the game's own sprites do. SouldewDepth copies a rectangle of it, row by
 +    // row (24-bit depth per pixel, Z or W as the frame used), and returns 1 | 2 when W-buffered (0: nothing kept yet).
-+    void SouldewKeepDepth(bool on) noexcept { SouldewOn = on; if (!on) SouldewValid = false; }
-+    int SouldewDepth(int x, int y, int w, int h, u32* out) const noexcept;
++    void SouldewKeepDepth(bool on) noexcept override { SouldewOn = on; if (!on) SouldewValid = false; }
++    int SouldewDepth(int x, int y, int w, int h, u32* out) const noexcept override;
 +
  private:
      SoftRenderer& Parent;

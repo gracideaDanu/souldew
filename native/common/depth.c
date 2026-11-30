@@ -15,7 +15,7 @@ void depth_set(struct depth_req *d, const uint8_t *p, uint32_t len, depth_fn fn,
     uint16_t w, h;
     memcpy(&w, p + 4 + 8 * i + 4, 2);
     memcpy(&h, p + 4 + 8 * i + 6, 2);
-    if (!w || !h || w > 256 || h > 192) return;
+    if (!w || !h || w > 342 || h > 192) return;
     px += (uint32_t)w * h;
   }
   if (px > DEPTH_MAX_PIXELS) return;
