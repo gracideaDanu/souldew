@@ -392,7 +392,7 @@ function plainPk3(d, T) {
   return true;
 }
 
-function gen3StatsOk(d, isEgg) {
+export function gen3StatsOk(d, isEgg) {
   for (let o = 88; o < 100; o += 2) {
     const v = u16le(d, o);
     if (v > 999) return false;
@@ -623,7 +623,7 @@ const wallyZigzagoon = (m) => !!m && m.species === 263 && m.level === 7 && m.met
  * back afterwards: read it from there, so the borrowed Pokémon is never filed as a catch and the team doesn't seem to
  * vanish. → the saved team, { torn } while it can't be read (the last team stays), or null (nothing lent).
  */
-function lentParty3(entry, read, T, party) {
+export function lentParty3(entry, read, T, party) {
   const id = String(entry.id || '');
   const fam = /^(ruby|sapphire)_us/.test(id) ? 'rs' : /^emerald_/.test(id) ? 'e' : frlg3(entry) ? 'frlg' : null;
   if (!fam || !party.length) return null;
@@ -678,7 +678,7 @@ const GBA_STORAGE = { rs: { at: 0x020300a0 }, e: { ptr: 0x03005d94 }, frlg: { pt
  * 0xFF – "BOX1" …) and a wallpaper per box. The first count from 14 on whose names and wallpapers read as such – the
  * names of a wrong count land in the boxes' encrypted or empty slots. null: none.
  */
-function boxCount3(read, at) {
+export function boxCount3(read, at) {
   for (let n = 14; n <= 24; n++) {
     const o = at + 4 + n * 30 * 80;
     if (o + n * 10 > 0x02040000) return null;
@@ -851,7 +851,7 @@ function battleStatsOk(d, isEgg) {
   return level >= 1 && level <= 100 && maxHp > 0 && hp <= maxHp;
 }
 
-function pkMon(raw, gen, T) {
+export function pkMon(raw, gen, T) {
   const { data: d, checksumOk } = decryptPK4(raw);
   if (!checksumOk) return null;
   const species = u16le(d, 0x08);
@@ -1087,7 +1087,7 @@ function gen4Trainer(entry, read, base) {
 }
 
 /** Is the trainer of the save data at `base` the original trainer of a Pokémon in `party`? → the trainer data, or null */
-function ownsTeam(entry, read, base, party) {
+export function ownsTeam(entry, read, base, party) {
   const t = gen4Trainer(entry, read, base);
   return t && party?.some((m) => m.key?.endsWith(`-${u16le(t, 0x10)}-${u16le(t, 0x12)}`)) ? t : null;
 }

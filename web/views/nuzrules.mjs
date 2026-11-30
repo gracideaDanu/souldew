@@ -8,7 +8,7 @@ import { t, currentLang } from '../lib/i18n.mjs';
 import { moneyText } from '/shared/linkbattle.mjs';
 import { RULE_PRESETS, presetOf } from '../lib/run.mjs';
 import { LIVES_DEFAULT, LIVES_MIN, LIVES_MAX, clampLives } from '/shared/lives.mjs';
-import { CHEAT_GROUPS, cheatGroups, cheatSetOf } from '/shared/rules.mjs';
+import { CHEAT_GROUPS, cheatGroups, cheatSetOf, deadPartyMode } from '/shared/rules.mjs';
 
 const presets = () => [
   ['classic', t('nzr.classic', 'Classic'), t('nzr.classicText', 'The two core rules – only the first Pokémon of each area, fainted means dead – plus the dupes clause (an evolution line you already caught doesn’t count, keep looking) and the shiny clause (a shiny is a free catch). A blackout ends the run.')],
@@ -397,14 +397,47 @@ export function GiftRule({ value: r, onChange, disabled = false }) {
 }
 
 /**
- * The automatic switches: new catches entered by where they were caught, and (a SoulLink) a linked Pokémon that faints
- * live killing its pair or group. value: the rules; onChange(patch).
+ * Catch Guard: warns in wild battles on already-used areas and offers an undo/ignore confirmation if caught anyway.
+ */
+export function CatchGuardRule({ value, onChange, disabled = false }) {
+  return html`<${RuleCheck} checked=${!!value} onChange=${(v) => !disabled && onChange(v)} disabled=${disabled}
+    label=${t('rules.blockUsedCatches', 'Block catches on already-used areas')}
+    hint=${t('rules.blockUsedCatchesHint', 'Warns in wild battles on spent areas and lets you undo a catch back to the start of the battle. Shiny clause and free statics are never blocked.')} />`;
+}
+
+const autoBoxOptions = () => [
+  ['off', t('rules.off', 'Off')],
+  ['box', t('rules.autoBoxOptBox', 'Move to PC')],
+  ['release', t('rules.autoBoxOptRelease', 'Release')],
+];
+
+/**
+ * Dead Pokémon automation: moves or releases dead Pokémon (including SoulLink losses) from the party after battle in Gen 3–5.
+ */
+export function AutoBoxRule({ value, onChange, disabled = false }) {
+  const mode = deadPartyMode(value);
+  const label = t('rules.autoBoxDead', 'After a Pokémon dies (Gen 3–5)');
+  const hint = mode === 'release'
+    ? t('rules.autoBoxReleaseHint', 'After a battle ends, automatically releases dead party Pokémon with an Undo option. Skips Pokémon holding an item and keeps at least one living Pokémon.')
+    : t('rules.autoBoxDeadHint', 'After a battle ends, moves dead party Pokémon into an open PC box or releases them, with an Undo option. Keeps at least one living Pokémon in the party.');
+  return html`<div class="stack-s">
+    <b class="small">${label}</b>
+    <${Choice} label=${label} value=${mode} onChange=${(v) => !disabled && onChange(v)} options=${autoBoxOptions()} disabled=${disabled} />
+    <span class="tiny faint">${hint}</span>
+  </div>`;
+}
+
+/**
+ * The automatic switches: new catches entered by where they were caught, Catch Guard, Auto-Box, and (a SoulLink) a
+ * linked Pokémon that faints live killing its pair or group. value: the rules; onChange(patch).
  */
 export function SoulLinkAuto({ value: r, onChange, players: n = 2, solo = false, disabled = false }) {
   const set = (patch) => !disabled && onChange(patch);
   return html`<div class="stack-s">
     <${RuleCheck} checked=${r.autoAssign} onChange=${(v) => set({ autoAssign: v })} disabled=${disabled} label=${t('rules.autoAssign', 'Enter new catches automatically')}
       hint=${t('rules.autoAssignHint', 'Based on where they were caught. Unclear cases land in the inbox.')} />
+    <${CatchGuardRule} value=${!!r.blockUsedCatches} onChange=${(v) => set({ blockUsedCatches: v })} disabled=${disabled} />
+    <${AutoBoxRule} value=${deadPartyMode(r.autoBoxDead)} onChange=${(v) => set({ autoBoxDead: v })} disabled=${disabled} />
     ${!solo && html`<${RuleCheck} checked=${r.autoDeath} onChange=${(v) => set({ autoDeath: v })} disabled=${disabled}
       label=${n > 2 ? t('rules.autoDeathGroup', 'A linked Pokémon that faints (live) kills its whole group automatically') : t('rules.autoDeath', 'A linked Pokémon that faints (live) kills the pair automatically')} />`}
   </div>`;
@@ -444,6 +477,8 @@ export function RulesSummary({ rules: r, players: n = 2 }) {
     [t('lives.title', 'Lives'), lives],
     [t('rules.sumTypeHelp', 'Type matchup help'), on(r.typeHelp !== false)],
     [t('rules.sumBalls', 'Nothing counts before the first Poké Balls'), on(!!r.startAtBalls)],
+    [t('rules.sumBlockUsedCatches', 'Block catches on used areas'), on(!!r.blockUsedCatches)],
+    [t('rules.sumAutoBoxDead', 'After a Pokémon dies (Gen 3–5)'), pick(autoBoxOptions(), deadPartyMode(r.autoBoxDead))],
   ];
   return html`<dl class="rule-summary">${rows.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>`;
 }

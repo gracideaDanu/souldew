@@ -6,13 +6,14 @@ import { gen4data, speciesName, pokeapi, giftItemName, itemNameByKey, gameById a
 import { t, currentLang } from './i18n.mjs';
 import { ALL_SLOTS, slotsOf, runMode, isNuzlocke, isTogether, othersOf, runSection } from '/shared/slots.mjs';
 import { gameInfo, cleanGameInfo } from '/shared/playtogether.mjs';
-import { DEFAULT_RULES, RULE_PRESETS, NUZLOCKE_RULES, rulesWithDefaults, cheatGroups } from '/shared/rules.mjs';
+import { DEFAULT_RULES, RULE_PRESETS, NUZLOCKE_RULES, rulesWithDefaults, cheatGroups, deadPartyMode } from '/shared/rules.mjs';
 import { CHEATS, cheatAllowed } from '/shared/live/cheats.mjs';
 import { placeName } from '/shared/live/location.mjs';
 import { moneyText } from '/shared/linkbattle.mjs';
 import { livesLeft, livesOf, deathsIn, poolOf } from '/shared/lives.mjs';
 import { hostSlotOf, canEditRules, SOULLINK_RULE_KEYS } from '/shared/hostrules.mjs';
 import { cleanSummary } from '/shared/monstats.mjs';
+import { isLegendary } from '/shared/legendaries.mjs';
 
 export { ALL_SLOTS, slotsOf, runMode, isNuzlocke, isTogether, othersOf, runSection, DEFAULT_RULES, RULE_PRESETS, NUZLOCKE_RULES, hostSlotOf, canEditRules };
 // Runs from before 1–4 players were always a pair – the default where no slots/manifest are passed.
@@ -70,7 +71,14 @@ export function profileOf(manifest) {
 }
 
 export function genOfRun(manifest, runData) {
-  return runData?.gen || { gb: 1, gbc: 2, gba: 3, nds: 4, '3ds': 6 }[manifest?.game?.system] || 4;
+  if (runData?.gen) return runData.gen;
+  const g = catalogGame(manifest?.game?.id) || catalogGame(manifest?.base?.gameId);
+  if (g?.generation) return g.generation;
+  if (manifest?.game?.generation) return manifest.game.generation;
+  const code = String(manifest?.game?.code || '').toUpperCase();
+  if (/^IR[ABDE]/.test(code)) return 5;
+  if (/^(?:BN[DE]|A2[AB])/.test(code)) return 7;
+  return { gb: 1, gbc: 2, gba: 3, nds: 4, '3ds': 6 }[manifest?.game?.system] || 4;
 }
 
 /** 'classic' | 'hardcore' | 'custom' – which preset a set of rules matches (caps `true` count as 'strict'). */
@@ -636,6 +644,7 @@ const switchLabels = (n) => ({
   shinyClause: msg('rules.shiny', 'Shiny clause: shinies may always be caught and stay unlinked'),
   levelCaps: msg('rules.caps', 'Check level caps'),
   autoAssign: msg('rules.autoAssign', 'Enter new catches automatically'),
+  blockUsedCatches: msg('rules.blockUsedCatches', 'Block catches on already-used areas'),
   autoDeath: n > 2 ? msg('rules.autoDeathGroup', 'A linked Pokémon that faints (live) kills its whole group automatically')
     : msg('rules.autoDeath', 'A linked Pokémon that faints (live) kills the pair automatically'),
   startAtBalls: msg('rules.balls', 'Nothing counts before your first Poké Balls'),
@@ -655,6 +664,11 @@ const choiceLabels = (n) => ({
   dupes: [msg('rules.dupes', 'Dupes clause'), { off: msg('rules.off', 'Off'), player: msg('rules.perPlayer', 'Per player'),
     both: n > 2 ? msg('rules.forAll', 'For everyone') : msg('rules.forBoth', 'For both') }],
   gifts: [msg('nzr.gifts', 'Gifts & eggs'), { area: msg('nzr.optArea', 'Count as the area'), free: msg('nzr.optFree', 'Free extra'), banned: msg('nzr.optBanned', 'Not allowed') }],
+  autoBoxDead: [msg('rules.autoBoxDead', 'After a Pokémon dies (Gen 3–5)'), {
+    off: msg('rules.off', 'Off'),
+    box: msg('rules.autoBoxOptBox', 'Move to PC'),
+    release: msg('rules.autoBoxOptRelease', 'Release'),
+  }],
 });
 
 /**
@@ -1089,7 +1103,7 @@ export function checks(doc, manifest, rd) {
       }
     }
   }
-  if (solo) out.push(...nuzlockeChecks(doc, manifest, r, capLevel));
+  if (solo) out.push(...nuzlockeChecks(doc, manifest, r, capLevel, rd));
   return out;
 }
 
@@ -1102,10 +1116,10 @@ export function isDefaultName(species, nick) {
 }
 
 /** Nuzlocke-only rule checks for p1: catches on a spent area, badges won over the cap, missing nicknames. */
-function nuzlockeChecks(doc, manifest, r, capLevel) {
+function nuzlockeChecks(doc, manifest, r, capLevel, rd = null) {
   const out = [];
   const slot = 'p1';
-  const gen = genOfRun(manifest);
+  const gen = genOfRun(manifest, rd);
   const an = (k) => areaName(doc, manifest, k);
   const extras = doc.scan(`extra:${slot}:`);
   const ignored = doc.scan(`ign:${slot}:`);
@@ -1159,6 +1173,80 @@ export function dupeOf(doc, manifest, rd, species, slot, exceptArea) {
     }
   }
   return missed;
+}
+
+/**
+ * Catch verdict for a wild battle in a Nuzlocke or SoulLink, taking the current place (`here`, from the place sign)
+ * into account: a spent area blocks catching before dupes ("keep looking") or "first encounter" can fire, while
+ * shiny clause and free statics still allow it. Returns `{ ok, kind, ... }` or null when no rules apply.
+ */
+export function wildBattleVerdict(doc, manifest, rd, slot, foe, { here = null, blocked = null, clash = null, legendary = false } = {}) {
+  if (!doc || !manifest || isTogether(manifest) || !foe?.species) return null;
+  const r = rules(doc, manifest);
+  const solo = isNuzlocke(manifest);
+  const statics = solo && legendary ? r.statics : null;
+  const gen = genOfRun(manifest, rd);
+  const area = here ? areaForPlace(doc, manifest, gen, here) : null;
+  const areaEnc = area ? encounter(doc, area, slot) : null;
+  const areaSt = area ? pairState(doc, area, manifest).state : null;
+  const areaSpent = !!area && (!!areaEnc || areaSt === 'dead' || (areaSt === 'failed' && r.failKillsPair !== false));
+  const storedName = area ? areaName(doc, manifest, area) : '';
+  const place = (storedName && storedName !== area ? storedName : '') || here?.name || storedName;
+  if (beforeBalls(doc, manifest, slot)) return { ok: false, kind: 'beforeBalls' };
+  if (foe.shiny && r.shinyClause) return { ok: true, kind: 'shiny' };
+  if (statics === 'banned') return { ok: false, kind: 'staticBanned' };
+  if (areaSpent && statics !== 'free') return { ok: false, kind: 'areaSpent', area, place, enc: areaEnc };
+  if (blocked) return { ok: false, kind: 'blocked', blocked };
+  if (clash) return { ok: false, kind: 'clash', clash };
+  const dupe = rd ? dupeOf(doc, manifest, rd, foe.species, slot) : null;
+  if (dupe && statics !== 'free') return { ok: false, kind: 'dupe', dupe };
+  if (statics === 'free') return { ok: true, kind: 'staticFree' };
+  if (statics === 'area') return { ok: true, kind: 'staticArea' };
+  return { ok: true, kind: area ? 'firstHere' : 'first', area, place };
+}
+
+/**
+ * Catch Guard check on `applySnapshot().inbox`: returns the first newly caught Pokémon in an already-used area when
+ * `blockUsedCatches` is enabled, or null. Shinies under shiny clause, pre-Balls catches, solo free statics, non-fresh
+ * save/PC reads, and dismissed keys are never blocked.
+ */
+export function blockedCatchFromInbox(doc, manifest, rd, slot, inbox, { freshKeys = null, dismissedKeys = null } = {}) {
+  if (!doc || !manifest || !slot || !Array.isArray(inbox) || !inbox.length || isTogether(manifest) || doc.get('run:status', null)) return null;
+  const r = rules(doc, manifest);
+  if (!r.blockUsedCatches || beforeBalls(doc, manifest, slot)) return null;
+  const solo = isNuzlocke(manifest);
+  for (const it of inbox) {
+    if (!it || it.reason !== 'occupied' || !it.guess || !it.mon?.key) continue;
+    if (freshKeys && !freshKeys.has(it.mon.key)) continue;
+    if (dismissedKeys?.has(it.mon.key)) continue;
+    if (it.mon.shiny && r.shinyClause) continue;
+    if (solo && r.statics === 'free' && isLegendary(it.mon.species)) continue;
+    const enc = encounter(doc, it.guess, slot);
+    const storedName = areaName(doc, manifest, it.guess);
+    const place = (storedName && storedName !== it.guess ? storedName : '') || it.where || storedName;
+    return { mon: it.mon, area: it.guess, place, existing: enc || null };
+  }
+  return null;
+}
+
+/**
+ * Dead Pokémon currently sitting in `slot`'s live party when `autoBoxDead` is `'box'` or `'release'`. Includes linked
+ * SoulLink partners killed by another player and dead bonus (`extra:<slot>:`) Pokémon.
+ */
+export function deadPartyTargets(doc, manifest, slot, party) {
+  if (!doc || !manifest || !slot || !Array.isArray(party) || !party.length || isTogether(manifest) || doc.get('run:status', null)) return [];
+  if (deadPartyMode(rules(doc, manifest).autoBoxDead) === 'off') return [];
+  const deadKeys = new Map();
+  for (const a of progression(doc, manifest)) {
+    if (a.kind !== 'area') continue;
+    if (pairState(doc, a.key, manifest).state !== 'dead') continue;
+    const enc = encounter(doc, a.key, slot);
+    if (enc?.key) deadKeys.set(enc.key, { area: a.key });
+  }
+  for (const [key, x] of Object.entries(doc.scan(`extra:${slot}:`))) {
+    if (x?.dead && key) deadKeys.set(key, { area: null, extra: true });
+  }
+  return party.filter((m) => m?.key && deadKeys.has(m.key)).map((m) => ({ mon: m, key: m.key, ...deadKeys.get(m.key) }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1604,7 +1692,9 @@ export function applySnapshot(doc, manifest, gen, slot, snap, { auto = true, rd 
       feedMsg(doc, manifest, { type: 'catch', slot, area: guess, species: m.species, msg: msg('feed.caughtAfterAll', '{area}: {name} was caught after all', { area: { area: guess }, name: { species: m.species } }) });
       continue;
     }
-    const occupied = guess ? has(guess) : null;
+    const st = !solo && guess && guess !== 'starter' && r.blockUsedCatches ? pairState(doc, guess, manifest).state : null;
+    const pairSpent = st === 'dead' || (st === 'failed' && r.failKillsPair !== false);
+    const occupied = guess ? (has(guess) || pairSpent) : null;
     // Shiny clause off → a shiny is an ordinary encounter.
     const shinyHold = !!m.shiny && r.shinyClause;
     // Dupes clause: a caught dupe isn't the area's encounter – don't let it take the slot.

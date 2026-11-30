@@ -14,6 +14,7 @@ registerHooks({
 });
 const { RunDoc } = await import('../web/lib/doc.mjs');
 const R = await import('../web/lib/run.mjs');
+const { DEFAULT_RULES, NUZLOCKE_RULES, TOGETHER_FIXED, rulesWithDefaults } = await import('../shared/rules.mjs');
 const { loadData } = await import('../web/lib/data.mjs');
 
 const HG = { id: 'run1', game: { code: 'IPKE', system: 'nds' } };
@@ -310,4 +311,131 @@ test('loading an older savestate (fewer badges) does not announce or judge a bad
   R.applySnapshot(d, SOLO, 4, 'p1', { source: 'live', party: [mon({ level: 30 })], badges: 2 });
   assert.equal(badgeFeed(), 2);
   assert.equal(Object.keys(d.scan('capbreak:p1:')).length, 1);
+});
+
+test('BW2 / Gen 5: genOfRun resolves Gen 5 without runData, spent areas block catches before dupes or first-encounter hints', () => {
+  const BW2 = { id: 'run-bw2', mode: 'nuzlocke', game: { id: 'pokemon-black-2', system: 'nds', code: 'IREO' }, players: { p1: { name: 'A' } } };
+  const SM = { id: 'run-sm', mode: 'nuzlocke', game: { id: 'pokemon-sun', system: '3ds', code: 'BNDA' }, players: { p1: { name: 'A' } } };
+  assert.equal(R.genOfRun(BW2), 5);
+  assert.equal(R.genOfRun(SM), 7);
+
+  const rd = { familyRoot: (id) => id, types: () => [] };
+  const d = mkDoc({ startAtBalls: true });
+  const osha = { key: 's1', species: 501, nickname: 'Oshi', level: 5, hp: 20, maxHp: 20, metLocation: 117, metLevel: 5 };
+  const patrat = { key: 'p1', species: 504, nickname: 'Patrat', level: 2, hp: 14, maxHp: 14, metLocation: 124, metLevel: 2 };
+  const patrat2 = { key: 'p2', species: 504, nickname: 'Patrat2', level: 3, hp: 15, maxHp: 15, metLocation: 124, metLevel: 3 };
+  const route19 = { gen: 5, id: 124, name: 'Route 19' };
+  const route20 = { gen: 5, id: 125, name: 'Route 20' };
+
+  // before first Poke Balls
+  assert.equal(R.wildBattleVerdict(d, BW2, rd, 'p1', { species: 509 }, { here: route19 }).kind, 'beforeBalls');
+  R.startRules(d, BW2, 'p1', 'bag');
+
+  R.applySnapshot(d, BW2, 5, 'p1', { source: 'live', party: [osha, patrat] }, { rd });
+  d.set('area:m5-124', { ...d.get('area:m5-124'), name: 'Route 19' });
+  R.applySnapshot(d, BW2, 5, 'p1', { source: 'live', party: [osha, patrat, patrat2] }, { rd });
+  // checks() without rd still resolves Gen 5 so a second catch on spent m5-124 is flagged
+  assert.equal(R.checks(d, BW2, null).filter((c) => c.area === 'm5-124' && c.text.includes('second catch')).length, 1);
+
+  // on already-spent Route 19: neither Purrloin nor Patrat looks open or triggers "dupe – keep looking"
+  const vPurrloin = R.wildBattleVerdict(d, BW2, rd, 'p1', { species: 509 }, { here: route19 });
+  assert.deepEqual([vPurrloin.ok, vPurrloin.kind, vPurrloin.place], [false, 'areaSpent', 'Route 19']);
+  const vPatrat = R.wildBattleVerdict(d, BW2, rd, 'p1', { species: 504 }, { here: route19 });
+  assert.deepEqual([vPatrat.ok, vPatrat.kind, vPatrat.place], [false, 'areaSpent', 'Route 19']);
+  // shiny clause and free statics still override a spent area; non-free static does not
+  assert.equal(R.wildBattleVerdict(d, BW2, rd, 'p1', { species: 509, shiny: true }, { here: route19 }).kind, 'shiny');
+  d.set('rules', { ...R.rules(d, BW2), statics: 'free' });
+  assert.equal(R.wildBattleVerdict(d, BW2, rd, 'p1', { species: 638 }, { here: route19, legendary: true }).kind, 'staticFree');
+  d.set('rules', { ...R.rules(d, BW2), statics: 'area' });
+  assert.equal(R.wildBattleVerdict(d, BW2, rd, 'p1', { species: 638 }, { here: route19, legendary: true }).kind, 'areaSpent');
+
+  // on an open area (Route 20): dupe clause catches Patrat, non-dupe Sewaddle is catchable
+  assert.equal(R.wildBattleVerdict(d, BW2, rd, 'p1', { species: 504 }, { here: route20 }).kind, 'dupe');
+  const vSewaddle = R.wildBattleVerdict(d, BW2, rd, 'p1', { species: 540 }, { here: route20 });
+  assert.deepEqual([vSewaddle.ok, vSewaddle.kind, vSewaddle.place], [true, 'firstHere', 'Route 20']);
+
+  // SoulLink: partner miss locks the area when failKillsPair is on, keeps it open when off
+  const link = mkDoc({ failKillsPair: true });
+  R.markMissed(link, PAIR, 'route-29', 'p2', { species: 19 });
+  const hg29 = { gen: 4, id: 177, name: 'Route 29' };
+  assert.equal(R.wildBattleVerdict(link, PAIR, rd, 'p1', { species: 16 }, { here: hg29 }).kind, 'areaSpent');
+  link.set('rules', { ...R.rules(link, PAIR), failKillsPair: false });
+  assert.equal(R.wildBattleVerdict(link, PAIR, rd, 'p1', { species: 16 }, { here: hg29 }).kind, 'firstHere');
+});
+
+test('Catch Guard (blockUsedCatches): blocks spent-area catches, exempts shiny/free-static/pre-balls/dismissed, handles SoulLink pair spent', () => {
+  assert.equal(DEFAULT_RULES.blockUsedCatches, false);
+  assert.equal(NUZLOCKE_RULES.blockUsedCatches, false);
+  assert.equal(TOGETHER_FIXED.blockUsedCatches, false);
+  assert.equal(rulesWithDefaults({ blockUsedCatches: true }, 'together').blockUsedCatches, false);
+
+  const BW2 = { id: 'run-bw2', mode: 'nuzlocke', game: { id: 'pokemon-black-2', system: 'nds', code: 'IREO' }, players: { p1: { name: 'A' } } };
+  const rd = { familyRoot: (id) => id, types: () => [] };
+  const d = mkDoc({ blockUsedCatches: false, shinyClause: true });
+  const osha = { key: 's1', species: 501, nickname: 'Oshi', level: 5, hp: 20, maxHp: 20, metLocation: 117, metLevel: 5 };
+  const patrat = { key: 'p1', species: 504, nickname: 'Patrat', level: 2, hp: 14, maxHp: 14, metLocation: 124, metLevel: 2 };
+  const purrloin = { key: 'p2', species: 509, nickname: 'Purrloin', level: 3, hp: 15, maxHp: 15, metLocation: 124, metLevel: 3 };
+
+  // First catch sets m5-124
+  R.applySnapshot(d, BW2, 5, 'p1', { source: 'live', party: [osha, patrat] }, { rd });
+  d.set('area:m5-124', { ...d.get('area:m5-124'), name: 'Route 19' });
+  // Second catch on Route 19
+  const resOff = R.applySnapshot(d, BW2, 5, 'p1', { source: 'live', party: [osha, patrat, purrloin] }, { rd });
+  assert.equal(resOff.inbox.length, 1);
+  assert.equal(resOff.inbox[0].reason, 'occupied');
+  // Rule off -> no Catch Guard trigger
+  assert.equal(R.blockedCatchFromInbox(d, BW2, rd, 'p1', resOff.inbox, { freshKeys: new Set(['p2']) }), null);
+
+  // Rule on -> triggers for fresh key on already-caught area
+  d.set('rules', { ...R.rules(d, BW2), blockUsedCatches: true });
+  const hit = R.blockedCatchFromInbox(d, BW2, rd, 'p1', resOff.inbox, { freshKeys: new Set(['p2']) });
+  assert.ok(hit);
+  assert.equal(hit.area, 'm5-124');
+  assert.equal(hit.place, 'Route 19');
+  assert.equal(hit.existing.species, 504);
+
+  // Non-fresh key or dismissed key -> skipped
+  assert.equal(R.blockedCatchFromInbox(d, BW2, rd, 'p1', resOff.inbox, { freshKeys: new Set(['other']) }), null);
+  assert.equal(R.blockedCatchFromInbox(d, BW2, rd, 'p1', resOff.inbox, { freshKeys: new Set(['p2']), dismissedKeys: new Set(['p2']) }), null);
+
+  // Also triggers on an already-missed area
+  R.markMissed(d, BW2, 'm5-125', 'p1', { species: 191, asked: true });
+  d.set('area:m5-125', { ...d.get('area:m5-125'), name: 'Route 20' });
+  const sewaddle2 = { key: 's2', species: 540, nickname: 'Sew', level: 4, hp: 16, maxHp: 16, metLocation: 125, metLevel: 4 };
+  const resMissed = R.applySnapshot(d, BW2, 5, 'p1', { source: 'live', party: [osha, patrat, sewaddle2] }, { rd });
+  const hitMissed = R.blockedCatchFromInbox(d, BW2, rd, 'p1', resMissed.inbox, { freshKeys: new Set(['s2']) });
+  assert.equal(hitMissed?.area, 'm5-125');
+  assert.equal(hitMissed?.existing?.outcome, 'missed');
+
+  // Shiny clause overrides spent area unless shinyClause is off
+  const shinyPurr = { ...purrloin, key: 'sh1', shiny: true };
+  const resShiny = R.applySnapshot(d, BW2, 5, 'p1', { source: 'live', party: [osha, patrat, shinyPurr] }, { rd });
+  assert.equal(R.blockedCatchFromInbox(d, BW2, rd, 'p1', resShiny.inbox, { freshKeys: new Set(['sh1']) }), null);
+  d.set('rules', { ...R.rules(d, BW2), blockUsedCatches: true, shinyClause: false });
+  assert.ok(R.blockedCatchFromInbox(d, BW2, rd, 'p1', resShiny.inbox, { freshKeys: new Set(['sh1']) }));
+
+  // Solo free statics override spent area for legendaries
+  d.set('rules', { ...R.rules(d, BW2), blockUsedCatches: true, shinyClause: true, statics: 'free' });
+  const cobalion = { key: 'leg1', species: 638, nickname: 'Coba', level: 45, hp: 140, maxHp: 140, metLocation: 124, metLevel: 45 };
+  const resLeg = R.applySnapshot(d, BW2, 5, 'p1', { source: 'live', party: [osha, patrat, cobalion] }, { rd });
+  assert.equal(R.blockedCatchFromInbox(d, BW2, rd, 'p1', resLeg.inbox, { freshKeys: new Set(['leg1']) }), null);
+
+  // Respects beforeBalls
+  const dBalls = mkDoc({ blockUsedCatches: true, startAtBalls: true });
+  assert.equal(R.blockedCatchFromInbox(dBalls, BW2, rd, 'p1', resOff.inbox, { freshKeys: new Set(['p2']) }), null);
+
+  // SoulLink: pair already failed/dead routes catch to inbox as 'occupied' when blockUsedCatches is true
+  const sl = mkDoc({ blockUsedCatches: true, failKillsPair: true });
+  R.applySnapshot(sl, PAIR, 4, 'p1', { source: 'live', party: [mon()] }, { rd }); // starter
+  R.markMissed(sl, PAIR, 'route-29', 'p2', { species: 19 });
+  const resSl = R.applySnapshot(sl, PAIR, 4, 'p1', { source: 'live', party: [mon(), pidgey()] }, { rd });
+  assert.equal(R.encounter(sl, 'route-29', 'p1'), null, 'must not auto-assign onto a dead/failed pair');
+  assert.equal(resSl.inbox[0]?.reason, 'occupied');
+  assert.equal(R.blockedCatchFromInbox(sl, PAIR, rd, 'p1', resSl.inbox, { freshKeys: new Set(['k2']) })?.area, 'route-29');
+
+  // Play view wiring check
+  const playSrc = readFileSync(new URL('../web/views/play.mjs', import.meta.url), 'utf8');
+  for (const needle of ['blockedCatchFromInbox', 'getState', 'loadState', 'ign:${me}:', 'catchGuardRef', 'screen-guard']) {
+    assert.ok(playSrc.includes(needle), needle);
+  }
 });
