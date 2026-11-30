@@ -1,11 +1,11 @@
 // A Pokémon of the board's live teams, opened from its party panel: level, held item and moves, and – where the game's
 // data holds them and souldew read them – nature, ability, Hidden Power, IVs and EVs (Game Boy: DVs and stat
 // experience, shared/monstats.mjs). "Copy for damage calc" puts it on the clipboard as a Pokémon Showdown set.
-import { html } from '/vendor/htm-preact.mjs';
+import { html, useState, useEffect, useLayoutEffect, useRef } from '/vendor/htm-preact.mjs';
 import { useApp, Sprite, Types, Modal, copy } from '../lib/ui.mjs';
 import { t } from '../lib/i18n.mjs';
-import { speciesName, speciesFormName, itemName, moveName, abilityName, natureName, typeLabel } from '../lib/data.mjs';
-import { cleanSummary, hiddenPower, natureEffect, evTotal, showdownSet } from '/shared/monstats.mjs';
+import { speciesName, speciesFormName, itemName, moveName, abilityName, abilityDesc, loadAbilityDescs, natureName, typeLabel, baseStatsFor } from '../lib/data.mjs';
+import { cleanSummary, hiddenPower, natureEffect, evTotal, showdownSet, statOverview } from '/shared/monstats.mjs';
 import { shownLevel } from './party.mjs';
 
 const statLabels = () => [t('mon.hp', 'HP'), t('mon.atk', 'Atk'), t('mon.def', 'Def'), t('mon.spa', 'SpA'), t('mon.spd', 'SpD'), t('mon.spe', 'Spe')];
@@ -98,4 +98,160 @@ export function MonDetail({ mon, gen, slot, owner, caption, onClose }) {
     ${moves.length > 0 && html`<ul class="mon-moves" aria-label=${t('mon.moves', 'Moves')}>${moves.map((m, i) => html`<li key=${i} class="chip">${m}</li>`)}</ul>`}
     <${MonStats} mon=${mon} gen=${gen} />
   <//>`;
+}
+
+// ---- hover stat overview card for your Pokémon in the play view ----------------------------------------------------
+
+let hoverCur = null; // { mon, gen, el } | null
+let hoverTimer = 0;
+const hoverSubs = new Set();
+const notifyHover = () => hoverSubs.forEach((fn) => fn(hoverCur));
+
+function showMonHover(mon, gen, el) {
+  clearTimeout(hoverTimer);
+  hoverTimer = 0;
+  if (!mon?.species || !el) {
+    if (hoverCur) {
+      hoverCur = null;
+      notifyHover();
+    }
+    return;
+  }
+  if (hoverCur) {
+    hoverCur = { mon, gen, el };
+    notifyHover();
+    return;
+  }
+  hoverTimer = setTimeout(() => {
+    hoverTimer = 0;
+    if (!el.isConnected) return;
+    hoverCur = { mon, gen, el };
+    notifyHover();
+  }, 80);
+}
+
+function hideMonHover(el = null) {
+  clearTimeout(hoverTimer);
+  hoverTimer = 0;
+  if (el && hoverCur && hoverCur.el !== el) return;
+  if (!hoverCur) return;
+  hoverCur = null;
+  notifyHover();
+}
+
+/** Pointer hover handlers that display the floating stat overview card for `mon`. */
+export function monHoverProps(mon, gen) {
+  if (!mon?.species) return {};
+  return {
+    onPointerEnter: (e) => showMonHover(mon, gen, e.currentTarget),
+    onPointerLeave: (e) => hideMonHover(e.currentTarget),
+  };
+}
+
+/** Floating stat overview card (`position: fixed`), showing ability + description, nature, base stats, IVs and EVs. */
+export function MonHoverCard({ party = null } = {}) {
+  const [cur, setCur] = useState(hoverCur);
+  const [, bump] = useState(0);
+  const [pos, setPos] = useState(null);
+  const cardRef = useRef(null);
+
+  useEffect(() => {
+    hoverSubs.add(setCur);
+    const hideAll = () => hideMonHover();
+    addEventListener('scroll', hideAll, true);
+    addEventListener('keydown', hideAll);
+    addEventListener('blur', hideAll);
+    return () => {
+      hoverSubs.delete(setCur);
+      removeEventListener('scroll', hideAll, true);
+      removeEventListener('keydown', hideAll);
+      removeEventListener('blur', hideAll);
+      hideMonHover();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (cur?.el && !cur.el.isConnected) hideMonHover();
+  });
+
+  const rawMon = cur?.mon;
+  const mon = rawMon?.key && Array.isArray(party)
+    ? party.find((m) => m && m.key === rawMon.key && m.species === rawMon.species) || rawMon
+    : rawMon;
+  const gen = cur?.gen ?? 4;
+  const model = cur && mon?.species ? statOverview(mon, gen, { baseStats: baseStatsFor(mon.species, gen) }) : null;
+
+  useEffect(() => {
+    if (!model?.ability) return;
+    let alive = true;
+    loadAbilityDescs().then((d) => {
+      if (alive && d) bump((n) => n + 1);
+    });
+    return () => { alive = false; };
+  }, [model?.ability]);
+
+  useLayoutEffect(() => {
+    const el = cur?.el;
+    const card = cardRef.current;
+    if (!el || !card || !el.isConnected || !model) {
+      setPos(null);
+      return;
+    }
+    const ar = el.getBoundingClientRect();
+    const cr = card.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pad = 10;
+    const gap = 8;
+    const preferLeft = ar.left + ar.width / 2 > vw / 2;
+    let left = preferLeft ? ar.left - gap - cr.width : ar.right + gap;
+    if (left < pad) left = ar.right + gap;
+    if (left + cr.width > vw - pad) left = ar.left - gap - cr.width;
+    left = Math.max(pad, Math.min(vw - cr.width - pad, left));
+    let top = ar.top;
+    if (top + cr.height > vh - pad) top = Math.max(pad, ar.bottom - cr.height);
+    top = Math.max(pad, Math.min(vh - cr.height - pad, top));
+    setPos({ left: Math.round(left), top: Math.round(top) });
+  }, [cur, mon, model?.hasIv, model?.hasEv, model?.ability]);
+
+  if (!cur || !mon || !model) return null;
+
+  const nick = String(mon.nick || mon.nickname || '').trim();
+  const species = speciesFormName(mon.species, mon.form, gen);
+  const title = nick && species && nick.toLowerCase() !== species.toLowerCase() ? `${nick} (${species})` : (species || nick);
+  const labels = gen === 1 ? gbLabels() : statLabels();
+  const abName = !model.isGb && model.ability ? (model.abilityName || abilityName(model.ability)) : '';
+  const abDesc = !model.isGb && model.ability ? abilityDesc(model.ability) : '';
+  const natName = !model.isGb && model.nature !== null ? natureName(model.nature) : '';
+  const gridCls = `mh-grid ${model.hasIv ? '' : 'no-iv'} ${model.hasEv ? '' : 'no-ev'}`.trim();
+  const foot = [
+    model.bst != null && t('mon.bst', 'BST {n}', { n: model.bst }),
+    model.ivTotal != null && (model.isGb
+      ? t('mon.dvsTotal', 'DVs {n}/{max}', { n: model.ivTotal, max: model.ivMaxTotal })
+      : t('mon.ivsTotal', 'IVs {n}/{max}', { n: model.ivTotal, max: model.ivMaxTotal })),
+    model.evTotal != null && t('mon.evsTotal', 'EVs {n}/{max}', { n: model.evTotal, max: model.evMaxTotal }),
+  ].filter(Boolean);
+
+  return html`<div ref=${cardRef} class="mon-hover" role="tooltip"
+    style=${pos ? `left:${pos.left}px;top:${pos.top}px` : 'left:-9999px;top:-9999px;visibility:hidden'}>
+    ${title && html`<div class="mh-species">${title}</div>`}
+    ${abName && html`<div class="mh-ability"><b>${abName}</b>${abDesc && html` <span>${abDesc}</span>`}</div>`}
+    ${(abName || natName) && html`<hr class="mh-sep" />`}
+    ${natName && html`<div class="mh-nature"><b>${natName}</b> <span class="muted">${t('mon.natureWord', 'nature')}</span>${model.eff && html` <span class="mh-up">↑${labels[model.eff.up]}</span> <span class="mh-down">↓${labels[model.eff.down]}</span>`}</div>`}
+    <div class=${gridCls}>
+      <span></span>
+      <span class="mh-h">${t('mon.base', 'Base')}</span>
+      ${model.hasIv && html`<span class="mh-h mh-col-iv num">${model.isGb ? t('mon.dvMax', 'DV · max 15') : t('mon.ivMax', 'IV · max 31')}</span>`}
+      ${model.hasEv && html`<span class="mh-h mh-col-ev num">${model.isGb ? t('mon.statExp', 'Stat exp.') : t('mon.evMax', 'EV · max 252')}</span>`}
+      ${model.rows.map((r) => html`
+        <span class=${`mh-stat ${r.dir ? `mh-${r.dir}` : ''}`}>${labels[r.idx]}${r.dir === 'up' ? ' ↑' : r.dir === 'down' ? ' ↓' : ''}</span>
+        <span class="mh-base num">${r.base ?? '—'}</span>
+        ${model.hasIv && html`<span class=${`mh-num num ${r.ivMaxed ? 'mh-max' : ''}`}>${r.iv}</span>`}
+        ${model.hasIv && html`<span class="mh-bar iv"><i class=${r.iv > 0 ? 'nz' : ''} style=${`width:${r.ivPct}%`}></i></span>`}
+        ${model.hasEv && html`<span class="mh-num num">${r.ev}</span>`}
+        ${model.hasEv && html`<span class="mh-bar ev"><i class=${r.ev > 0 ? 'nz' : ''} style=${`width:${r.evPct}%`}></i></span>`}
+      `)}
+    </div>
+    ${foot.length > 0 && html`<hr class="mh-sep" /><div class="mh-foot num">${foot.join(' · ')}</div>`}
+  </div>`;
 }

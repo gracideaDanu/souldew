@@ -15,6 +15,7 @@ import { html } from '/vendor/htm-preact.mjs';
 import { Sprite, HpBar, Types } from '../lib/ui.mjs';
 import { speciesName, speciesFormName, itemName } from '../lib/data.mjs';
 import { t } from '../lib/i18n.mjs';
+import { monHoverProps } from './mondetail.mjs';
 
 const nameOf = (m) => m.nickname || m.nick || speciesName(m.species);
 /**
@@ -59,7 +60,7 @@ export function statusLabel(k) {
  * types (shown instead of the HP bar when no HP is known), caption (small line at the bottom, e.g. the area),
  * placeholder (text for an empty slot), onPick (makes it a button), size (sprite px override).
  */
-export function PartyPanel({ mon, gen = 4, lead, compact, accent, dead, types, caption, placeholder, onPick, size, index = 0, noItems = false }) {
+export function PartyPanel({ mon, gen = 4, lead, compact, accent, dead, types, caption, placeholder, onPick, size, index = 0, noItems = false, hoverStats = false }) {
   const style = accent ? `--acc:${accent}` : '';
   if (!mon) {
     return html`<div class=${`pp empty ${compact ? 'compact' : ''}`} style=${style} aria-label=${placeholder || t('party.empty', 'Empty slot')}>
@@ -104,25 +105,28 @@ export function PartyPanel({ mon, gen = 4, lead, compact, accent, dead, types, c
           <span class="pp-hpn">${mon.hp}/${mon.maxHp}</span></span>`
       : types && html`<span class="pp-hp pp-types"><${Types} types=${types} /></span>`}
     ${caption && html`<span class="pp-cap">${caption}</span>`}`;
+  const hover = hoverStats ? monHoverProps(mon, gen) : {};
+  const tip = hoverStats ? undefined : label;
   return onPick
-    ? html`<button type="button" class=${cls} style=${style} title=${label} aria-label=${label} onClick=${() => onPick(mon, index)}>${body}</button>`
-    : html`<div class=${cls} style=${style} title=${label} role="group" aria-label=${label}>${body}</div>`;
+    ? html`<button type="button" class=${cls} style=${style} title=${tip} aria-label=${label} ...${hover} onClick=${() => onPick(mon, index)}>${body}</button>`
+    : html`<div class=${cls} style=${style} title=${tip} role="group" aria-label=${label} ...${hover}>${body}</div>`;
 }
 
 /**
  * The party menu grid (up to 6 panels, empty slots padded).
  * Props: party, gen, compact, accent ('var(--p1)' …), emptySlots (pad to 6), onPick(mon, index),
  * layout ('grid' = 2 columns | 'row' = 6 in a row, 3 × 2 when narrow), typesOf(species) for mons without HP,
- * caption(mon) → small text under a panel (e.g. area name), isDead(mon) → force the fainted look.
+ * caption(mon) → small text under a panel (e.g. area name), isDead(mon) → force the fainted look,
+ * hoverStats → attach stat overview hover card.
  */
-export function PartyGrid({ party, gen = 4, compact, accent, emptySlots = true, onPick, layout = 'grid', typesOf, caption, isDead, label, noItems = false }) {
+export function PartyGrid({ party, gen = 4, compact, accent, emptySlots = true, onPick, layout = 'grid', typesOf, caption, isDead, label, noItems = false, hoverStats = false }) {
   const mons = (party || []).filter((m) => m && m.species && !unhatched(m)).slice(0, 6);
   const pad = emptySlots ? Math.max(0, 6 - mons.length) : 0;
   const small = compact || layout === 'row';
   return html`<div class=${`party-wrap ${layout === 'row' ? 'row' : ''}`}>
     <div class=${`party ${layout === 'row' ? 'row' : ''} ${small ? 'compact' : ''}`} role="list" aria-label=${label || t('party.title', 'Party')}>
       ${mons.map((m, i) => html`<div role="listitem" class="party-cell" key=${m.key || `${i}-${m.species}`}>
-        <${PartyPanel} mon=${m} gen=${gen} lead=${i === 0} compact=${small} accent=${accent} index=${i} onPick=${onPick} noItems=${noItems}
+        <${PartyPanel} mon=${m} gen=${gen} lead=${i === 0} compact=${small} accent=${accent} index=${i} onPick=${onPick} noItems=${noItems} hoverStats=${hoverStats}
           dead=${isDead ? isDead(m) : false} types=${typesOf && !m.maxHp ? typesOf(m.species) : null} caption=${caption ? caption(m) : null} /></div>`)}
       ${Array.from({ length: pad }, (_, i) => html`<div role="listitem" class="party-cell" key=${`empty-${i}`}><${PartyPanel} mon=${null} compact=${small} accent=${accent} /></div>`)}
     </div>

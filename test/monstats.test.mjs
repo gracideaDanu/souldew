@@ -10,7 +10,7 @@ import { findEntry, readLiveParty, LiveTables, parsePk3 } from '../shared/live/p
 import { encryptPK4 } from '../shared/gen4save.mjs';
 import { encryptPK6, pk6Mon, BOX_SIZE } from '../shared/live/gen67.mjs';
 import { gbaBaseStats, gbaAbilityNames, gbaAbilities } from '../shared/live/romtypes.mjs';
-import { cleanSummary, hiddenPower, natureEffect, showdownSet, summaryPk45, GEN_MAX_ABILITY } from '../shared/monstats.mjs';
+import { cleanSummary, hiddenPower, natureEffect, showdownSet, statOverview, summaryPk45, GEN_MAX_ABILITY } from '../shared/monstats.mjs';
 import { overlaySnapshot } from '../shared/overlay.mjs';
 import { buildState } from '../shared/streamapi.mjs';
 import { pokelinkPlayers } from '../server/lib/pokelink.mjs';
@@ -24,8 +24,8 @@ registerHooks({
 });
 const { RunDoc } = await import('../web/lib/doc.mjs');
 const R = await import('../web/lib/run.mjs');
-const { loadData } = await import('../web/lib/data.mjs');
-const { MonStats, damageCalcText } = await import('../web/views/mondetail.mjs');
+const { loadData, baseStatsFor, loadAbilityDescs, abilityDesc } = await import('../web/lib/data.mjs');
+const { MonStats, damageCalcText, MonHoverCard, monHoverProps } = await import('../web/views/mondetail.mjs');
 
 const L = (f) => JSON.parse(readFileSync(new URL(`../shared/data/${f}`, import.meta.url)));
 const P = L('pokeapi.json');
@@ -45,6 +45,7 @@ globalThis.fetch = async (url) => {
 };
 try {
   await loadData();
+  await loadAbilityDescs();
 } finally {
   globalThis.fetch = realFetch;
 }
@@ -442,5 +443,72 @@ test('every nature\'s effect matches the PokeAPI data the app names them with', 
   for (let n = 0; n < 25; n++) {
     const [up, down] = P.natureStats[n];
     assert.deepEqual(natureEffect(n), up === down ? null : { up, down }, P.natures.en[n]);
+  }
+});
+
+test('statOverview models Base stats, IVs/EVs, totals, Gen 1/2 DVs, and expanded hack fallback', () => {
+  // Litleo (Timid: +Spe -Atk = nature 10, Rivalry = 79)
+  const litleo = {
+    species: 667,
+    summary: { nature: 10, ability: 79, ivs: [31, 9, 1, 31, 31, 14], evs: [16, 18, 33, 20, 16, 32] },
+  };
+  const m = statOverview(litleo, 6, { baseStats: baseStatsFor(667, 6) });
+  assert.equal(m.bst, 369);
+  assert.equal(m.ivTotal, 117);
+  assert.equal(m.ivMaxTotal, 186);
+  assert.equal(m.evTotal, 135);
+  assert.equal(m.evMaxTotal, 510);
+  assert.deepEqual(m.eff, { up: 5, down: 1 });
+  assert.deepEqual(m.rows.map((r) => r.base), [62, 50, 58, 73, 54, 72]);
+  assert.deepEqual(m.rows.map((r) => r.ivMaxed), [true, false, false, true, true, false]);
+  assert.equal(m.rows[1].dir, 'down');
+  assert.equal(m.rows[5].dir, 'up');
+  assert.equal(m.rows[0].ivPct, 100);
+
+  // Generation-aware base stats (Pikachu: Def 30 / SpD 40 before Gen 6; Gen 1 uses Special)
+  assert.deepEqual(baseStatsFor(25, 4), [35, 55, 30, 50, 40, 90]);
+  assert.deepEqual(baseStatsFor(25, 6), [35, 55, 40, 50, 50, 90]);
+  const g1 = statOverview({ species: 1, summary: { dvs: [5, 10, 11, 12, 13], statExp: [1000, 2500, 0, 65535, 400] } }, 1, { baseStats: baseStatsFor(1, 1) });
+  assert.equal(g1.isGb, true);
+  assert.equal(g1.rows.length, 5);
+  assert.equal(g1.ivTotal, 51);
+  assert.equal(g1.ivMaxTotal, 75);
+  assert.equal(g1.evTotal, null);
+  const g2 = statOverview({ species: 155, summary: { dvs: [15, 14, 13, 12, 11], statExp: [100, 200, 300, 400, 500] } }, 2, { baseStats: baseStatsFor(155, 2) });
+  assert.equal(g2.rows.length, 6);
+  assert.equal(g2.rows[3].iv, 11);
+  assert.equal(g2.rows[4].iv, 11);
+  assert.equal(g2.rows[5].iv, 12);
+
+  // Expanded hack fallback without summary still returns Base stats + BST
+  const exp = statOverview({ species: 25 }, 3, { baseStats: baseStatsFor(25, 3) });
+  assert.equal(exp.hasBase, true);
+  assert.equal(exp.hasIv, false);
+  assert.equal(exp.hasEv, false);
+  assert.equal(exp.bst, 300);
+});
+
+test('abilities.json covers all Gen 3-7 abilities in 5 languages and hover overview omits hidden ability', () => {
+  const ab = L('abilities.json');
+  for (const lang of ['en', 'de', 'fr', 'es', 'it']) {
+    for (let id = 1; id <= 233; id++) {
+      assert.ok(ab.desc[lang][id], `missing ability ${id} desc in ${lang}`);
+    }
+    assert.ok(abilityDesc(79, lang).length > 5);
+  }
+  assert.equal(typeof MonHoverCard, 'function');
+  assert.deepEqual(monHoverProps(null, 4), {});
+  assert.equal(typeof monHoverProps({ species: 667 }, 6).onPointerEnter, 'function');
+  assert.equal(typeof monHoverProps({ species: 667 }, 6).onPointerLeave, 'function');
+
+  const detail = readFileSync(new URL('../web/views/mondetail.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(detail, /hidden ability/i, 'hidden ability stays omitted');
+  for (const [f, syms] of [
+    ['session-info.mjs', ['monHoverProps', 'summary: f.summary || m.summary']],
+    ['party.mjs', ['monHoverProps', 'hoverStats']],
+    ['play.mjs', ['MonHoverCard', 'hoverStats']],
+  ]) {
+    const s = readFileSync(new URL(`../web/views/${f}`, import.meta.url), 'utf8');
+    for (const sym of syms) assert.ok(s.includes(sym), `${f} includes ${sym}`);
   }
 });

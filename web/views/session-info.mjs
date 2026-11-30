@@ -18,6 +18,7 @@ import { isLegendary } from '/shared/legendaries.mjs';
 import { RestartModal } from './restart.mjs';
 import { ShareButton } from './liveshare.mjs';
 import { deathEvent } from '../lib/liveshare.mjs';
+import { monHoverProps } from './mondetail.mjs';
 
 // legendary or mythical, Gen 1–9 (PokeAPI's split)
 export { isLegendary };
@@ -131,13 +132,13 @@ function CenterCounter({ limit }) {
 // (a missed encounter may know the Pokémon that got away – it is no team member: shown as "missed")
 const caughtSpecies = (enc) => (enc?.outcome === 'caught' ? enc.species : null);
 
-function PairMon({ mon, enc, dead, gen, side }) {
+function PairMon({ mon, enc, dead, gen, side, hover = false }) {
   const species = mon?.species || caughtSpecies(enc);
   if (!species) return html`<div class=${`pm empty ${side}`}><span>${enc?.outcome === 'missed' ? t('routes.failed', 'missed') : t('pairs.open', 'open')}</span></div>`;
   const boxed = !mon;
   const lv = shownLevel(mon?.level) || shownLevel(enc?.level);
   const st = !dead && mon ? statusOf(mon) : '';
-  return html`<div class=${`pm ${side} ${dead ? 'dead' : ''} ${boxed ? 'boxed' : ''} ${st === 'fnt' ? 'fainted' : st ? 'has-st' : ''}`}>
+  return html`<div class=${`pm ${side} ${dead ? 'dead' : ''} ${boxed ? 'boxed' : ''} ${st === 'fnt' ? 'fainted' : st ? 'has-st' : ''}`} ...${hover && mon ? monHoverProps(mon, gen) : {}}>
     <${Sprite} id=${species} shiny=${mon?.shiny || enc?.shiny} size=${32} gen=${gen} />
     <div class="pm-body">
       <span class="pm-name" title=${mon?.nick || enc?.nickname || speciesName(species)}>${mon?.nick || enc?.nickname || speciesName(species)}</span>
@@ -156,7 +157,7 @@ function teamOf(doc, slot, me, mine) {
   return (live(doc, slot)?.party || []).map((m) => {
     const f = slot === me && fresh.get(m.key);
     // a partner on an older version may still send a garbage level (a torn RAM read): never show it
-    return f ? { ...m, hp: f.hp, maxHp: f.maxHp, level: shownLevel(f.level) ?? shownLevel(m.level), status: f.status ?? m.status } : { ...m, level: shownLevel(m.level) };
+    return f ? { ...m, hp: f.hp, maxHp: f.maxHp, level: shownLevel(f.level) ?? shownLevel(m.level), status: f.status ?? m.status, summary: f.summary || m.summary } : { ...m, level: shownLevel(m.level) };
   });
 }
 
@@ -197,14 +198,14 @@ export function LinkedPairs({ mine, gen, compact }) {
       const linkLabel = dead ? t('routes.dead', 'dead') : t('pairs.link', 'Link');
       if (pair) {
         return html`<div class=${`pair-row ${st.state}`} key=${area} data-area=${area} title=${areaName(doc, manifest, area)}>
-          <${PairMon} mon=${team.p1.get(area)} enc=${st.encs.p1} dead=${dead} gen=${gen} side="l" />
+          <${PairMon} mon=${team.p1.get(area)} enc=${st.encs.p1} dead=${dead} gen=${gen} side="l" hover=${me === 'p1'} />
           <span class=${`pair-link ${st.state}`} role="img" aria-label=${linkLabel}>${icon}</span>
-          <${PairMon} mon=${team.p2.get(area)} enc=${st.encs.p2} dead=${dead} gen=${gen} side="r" />
+          <${PairMon} mon=${team.p2.get(area)} enc=${st.encs.p2} dead=${dead} gen=${gen} side="r" hover=${me === 'p2'} />
         </div>`;
       }
       return html`<div class=${`grp-row ${st.state}`} key=${area} data-area=${area}>
         <div class="grp-area"><span class=${`pair-link ${st.state}`} role="img" aria-label=${linkLabel}>${icon}</span><span class="grp-name" title=${areaName(doc, manifest, area)}>${areaName(doc, manifest, area)}</span></div>
-        <div class="grp-cells">${slots.map((s) => html`<${GroupMon} key=${s} slot=${s} name=${names[s].name} mon=${team[s].get(area)} enc=${st.encs[s]} dead=${dead} gen=${gen} />`)}</div>
+        <div class="grp-cells">${slots.map((s) => html`<${GroupMon} key=${s} slot=${s} name=${names[s].name} mon=${team[s].get(area)} enc=${st.encs[s]} dead=${dead} gen=${gen} hover=${s === me} />`)}</div>
       </div>`;
     })}
     ${loose.length > 0 && html`<p class="tiny faint pairs-loose">${t('pairs.loose', 'Not linked yet: {names}', { names: loose.map((m) => m.nickname || speciesName(m.species)).join(', ') })}</p>`}
@@ -212,14 +213,14 @@ export function LinkedPairs({ mine, gen, compact }) {
 }
 
 /** One player's mon in a 3–4 player group row: sprite, level and HP – the name is in the tooltip (the column is narrow). */
-function GroupMon({ slot, name, mon, enc, dead, gen }) {
+function GroupMon({ slot, name, mon, enc, dead, gen, hover = false }) {
   const species = mon?.species || caughtSpecies(enc);
   const nick = species ? mon?.nick || enc?.nickname || speciesName(species) : '';
   const label = `${name}: ${species ? nick : enc?.outcome === 'missed' ? t('routes.failed', 'missed') : t('pairs.open', 'open')}`;
   if (!species) return html`<div class="gm empty" style=${`--acc:var(--${slot})`} title=${label}><span>${enc?.outcome === 'missed' ? '✕' : '·'}</span></div>`;
   const st = !dead && mon ? statusOf(mon) : '';
   const full = st ? `${label} · ${statusLabel(st)}` : label;
-  return html`<div class=${`gm ${dead ? 'dead' : ''} ${!mon ? 'boxed' : ''} ${st === 'fnt' ? 'fainted' : ''}`} style=${`--acc:var(--${slot})`} title=${full} role="img" aria-label=${full}>
+  return html`<div class=${`gm ${dead ? 'dead' : ''} ${!mon ? 'boxed' : ''} ${st === 'fnt' ? 'fainted' : ''}`} style=${`--acc:var(--${slot})`} title=${hover && mon ? undefined : full} role="img" aria-label=${full} ...${hover && mon ? monHoverProps(mon, gen) : {}}>
     <${Sprite} id=${species} shiny=${mon?.shiny || enc?.shiny} size=${32} gen=${gen} />
     <span class="gm-lv num">${shownLevel(mon?.level) || shownLevel(enc?.level) || ''}</span>
     ${st && st !== 'fnt' && html`<span class=${`pp-st gm-st ${st}`} aria-hidden="true">${statusLabel(st)}</span>`}
@@ -236,7 +237,7 @@ function GroupMon({ slot, name, mon, enc, dead, gen }) {
 /** One player's part of a group: { slot, species, nick, level, hp, maxHp, shiny, status } with status alive | fnt | boxed | dead | open | failed. */
 function memberOf(slot, mon, enc, dead) {
   const species = mon?.species || enc?.species || null;
-  const base = { slot, species, nick: species ? mon?.nick || enc?.nickname || speciesName(species) : '', level: shownLevel(mon?.level) || shownLevel(enc?.level) || null, hp: mon?.hp, maxHp: mon?.maxHp, shiny: !!(mon?.shiny || enc?.shiny) };
+  const base = { slot, mon: mon || null, species, nick: species ? mon?.nick || enc?.nickname || speciesName(species) : '', level: shownLevel(mon?.level) || shownLevel(enc?.level) || null, hp: mon?.hp, maxHp: mon?.maxHp, shiny: !!(mon?.shiny || enc?.shiny) };
   if (!enc && !mon) return { ...base, status: 'open' };
   if (enc?.outcome === 'missed') return { ...base, status: 'failed' };
   if (dead) return { ...base, status: 'dead' };
@@ -358,8 +359,12 @@ export function GroupTrack({ mine, gen, here }) {
         ${groups.map((g) => html`<div class=${`gt-col ${g.state} ${mark?.area === g.area ? 'marked' : ''}`} key=${g.area} data-area=${g.area} role="listitem"
           aria-label=${`${g.name}: ${groupText(g.state)}`}>
           <div class="gt-head" title=${g.name}><${Icon} name=${groupIcon(g.state)} size=${12} /><span class="gt-area">${g.name}</span>${tag(g)}</div>
-          ${g.members.map((m) => html`<div class=${`gt-cell ${m.status}`} key=${m.slot} style=${`--acc:var(--${m.slot})`} role="img" aria-label=${label(g, m)} title=${label(g, m)}>
-            <span class="gt-bead" aria-hidden="true"></span><${MemberBody} m=${m} gen=${gen} /></div>`)}
+          ${g.members.map((m) => {
+            const hoverMine = m.slot === me && m.mon;
+            return html`<div class=${`gt-cell ${m.status}`} key=${m.slot} style=${`--acc:var(--${m.slot})`} role="img" aria-label=${label(g, m)}
+              title=${hoverMine ? undefined : label(g, m)} ...${hoverMine ? monHoverProps(m.mon, gen) : {}}>
+              <span class="gt-bead" aria-hidden="true"></span><${MemberBody} m=${m} gen=${gen} /></div>`;
+          })}
         </div>`)}
       </div>
       <${StripArrows} ends=${strip.ends} page=${strip.page} />
@@ -385,7 +390,9 @@ function TeamList({ mine, gen, compact }) {
       const st = statusOf(m);
       const over = cap && m.level > cap;
       const name = m.nick || speciesName(m.species);
-      return html`<div class=${`tl-row ${dead ? 'dead' : ''} ${st === 'fnt' ? 'fainted' : ''}`} key=${m.key || m.species} title=${m.area ? areaName(doc, manifest, m.area) : t('board.unlinked', 'unassigned')}>
+      const areaLabel = m.area ? areaName(doc, manifest, m.area) : t('board.unlinked', 'unassigned');
+      return html`<div class=${`tl-row ${dead ? 'dead' : ''} ${st === 'fnt' ? 'fainted' : ''}`} key=${m.key || m.species}
+        aria-label=${`${name} · ${areaLabel}`} ...${monHoverProps(m, gen)}>
         <${Sprite} id=${m.species} shiny=${m.shiny} size=${32} gen=${gen} />
         <div class="tl-body">
           <div class="tl-top"><span class="tl-name">${name}</span>
@@ -436,7 +443,7 @@ const monName = (m) => (m ? m.nickname || speciesName(m.species) : '');
  * folded in or unfolded (useBattlePanelPrefs). `game`: the running game's memory-table id (a formula quirk of
  * Ruby/Sapphire).
  */
-export function BattlePanel({ battle, mine, gen, game = '', isRun, collapsed = false, hitsOpen = false, movesOpen = true, myMovesOpen = true, onPrefs, here = null, noMoves = false }) {
+export function BattlePanel({ battle, mine, gen, game = '', isRun, collapsed = false, hitsOpen = false, movesOpen = true, myMovesOpen = true, onPrefs, here = null, noMoves = false, sideCtl = null }) {
   const { doc, manifest, me, runData } = useApp();
   const moves = useMoves();
   const foe = battle?.enemy;
@@ -485,7 +492,7 @@ export function BattlePanel({ battle, mine, gen, game = '', isRun, collapsed = f
     const meta = `${t('battle.movePower', 'Power')} ${info.power > 0 ? info.power : '—'} (${moveClassLabel(info.cls)}) | ${t('battle.moveAccuracy', 'Accuracy')} ${info.accuracy > 0 ? `${info.accuracy}%` : '—'}`;
     const desc = moveEffect(moves, id, moveGen, currentLang()) || t('battle.moveEffectUnknown', 'Effect unavailable');
     return {
-      inline: clsShort ? `| ${info.power > 0 ? info.power : '—'} (${clsShort})` : '',
+      stat: clsShort ? `${info.power > 0 ? info.power : '—'} (${clsShort})` : '',
       tip: `${meta}\n${desc}`,
     };
   };
@@ -538,8 +545,9 @@ export function BattlePanel({ battle, mine, gen, game = '', isRun, collapsed = f
     ${collapsed ? html`<span class="bt-head-foes">${foes.map((f) => html`<span class="bt-head-foe" key=${`${f.species}:${f.level}`}><${Sprite} id=${f.species} form=${f.form} shiny=${f.shiny} size=${30} gen=${gen} /><b>${speciesFormName(f.species, f.form, gen)}</b><span class="num">${t('common.lv', 'Lv')} ${f.level}</span></span>`)}</span>`
       : html`<span class="bt-title px">${t('battle.title', 'Battle')}</span>`}
     <span class="bt-kind">${kind}</span>
-    ${onPrefs && html`<span class="bt-ctls">
-      <button class="btn ghost icon bt-ctl" title=${foldLabel} aria-label=${foldLabel} aria-expanded=${!collapsed} onClick=${() => onPrefs({ collapsed: !collapsed })}><${Icon} name=${collapsed ? 'chevDown' : 'chevUp'} size=${14} /></button>
+    ${(sideCtl || onPrefs) && html`<span class="bt-ctls">
+      ${sideCtl}
+      ${onPrefs && html`<button class="btn ghost icon bt-ctl" title=${foldLabel} aria-label=${foldLabel} aria-expanded=${!collapsed} onClick=${() => onPrefs({ collapsed: !collapsed })}><${Icon} name=${collapsed ? 'chevDown' : 'chevUp'} size=${14} /></button>`}
     </span>`}
   </div>`;
   const ruleLine = rule && html`<p class=${`bt-rule ${rule.ok ? 'ok' : 'no'} ${rule.clash ? 'clash' : ''}`}>${rule.clash && html`<span class="bt-clash"><${Types} types=${foeTypes.slice(0, 1)} /> ${t('battle.typeTwice', 'same type')}</span>`}${rule.text}</p>`;
@@ -631,60 +639,77 @@ function CatchChance({ foe, foes, types, gen, game, balls }) {
 }
 
 /**
- * One of your Pokémon that is out: how its moves land on every opponent, and opponent moves. Both move lists fold
- * individually under their head lines (`myMovesFold`, `hits`), inside the outer collapsible Moves section.
+ * One of your Pokémon that is out: side-by-side matchup with player and foe headers/sprites flanking "VS",
+ * compact 2-line move cards underneath, and independent column collapse toggles (`myMovesFold`, `hits`).
  */
 function OutHelp({ mon, foes, typesOf, movesOf, moveDetails, gen, myMovesFold = null, hits = null }) {
   const monTypes = typesOf(mon.species, mon);
   const myMoves = movesOf(mon.moves, false);
   const many = foes.length > 1;
-  const title = t('battle.danger', 'Opponent move');
   const open = !hits || hits.open;
   const listId = `bt-hits-${String(mon.key ?? mon.species).replace(/[^\w-]/g, '')}`;
   const myOpen = !myMovesFold || myMovesFold.open;
   const myListId = `bt-my-moves-${String(mon.key ?? mon.species).replace(/[^\w-]/g, '')}`;
-  const myTitle = html`${t('battle.yourMoves', '{mon}’s moves', { mon: monName(mon) })}${many ? html` <span class="bt-vs">${t('battle.vsBoth', 'against {names}', { names: foes.map(({ f }) => speciesName(f.species)).join(' · ') })}</span>` : ''}`;
+  const myTitle = t('battle.yourMoves', '{mon}’s moves', { mon: monName(mon) });
+  const foeTitle = many ? t('battle.danger', 'Opponent move') : t('battle.yourMoves', '{mon}’s moves', { mon: speciesName(foes[0].f.species) });
   // Show every known move, including status moves. Only use STAB as a fallback when no move data is known.
   const incoming = foes.flatMap(({ f, types, moves: fm }) => (fm.length
     ? fm.map(({ id, info }) => ({ key: `${f.species}:${id}`, id, info, by: f, label: moveName(id), type: info.type,
       m: info.cls === 'status' || !info.type ? null : effectiveness(info.type, monTypes, gen) }))
     : types.map((ty) => ({ key: `${f.species}:${ty}`, by: f, label: t('battle.stab', '{type} attacks', { type: typeLabel(ty) }), type: ty, m: effectiveness(ty, monTypes, gen) }))));
-  const moveMain = (type, label, inline) => html`<span class="bt-move-main">
-    <span class=${`type t-${type || 'normal'}`}><span class="bt-move-name">${label}</span></span>
-    ${inline && html`<span class="bt-move-stat num">${inline}</span>`}
-  </span>`;
-  return html`${myMoves.length > 0 && html`<div class=${`bt-block bt-sub ${myOpen ? '' : 'folded'}`}>
-      ${myMovesFold ? html`<h4><button type="button" class="bt-fold" aria-expanded=${myOpen} aria-controls=${myListId} onClick=${myMovesFold.toggle}>
-          <span class="bt-fold-title">${myTitle}</span><${Icon} name=${myOpen ? 'chevUp' : 'chevDown'} size=${14} /></button></h4>`
-        : html`<h4>${myTitle}</h4>`}
-      <ul class="bt-moves" id=${myListId} hidden=${!myOpen}>
-        ${myOpen && myMoves.map(({ id, info }) => {
-          const details = moveDetails(id, info);
-          return html`<li key=${id} title=${details.tip}>
-            ${moveMain(info.type, moveName(id), details.inline)}
-            <span class="bt-mults">${foes.map(({ f, types }) => {
-              const m = info.cls === 'status' || !info.type ? null : effectiveness(info.type, types, gen);
-              const vs = many ? t('battle.vsMon', 'against {mon}', { mon: speciesName(f.species) }) : undefined;
-              return m === null ? html`<span class="mult x1" title=${vs}>${t('fx.status', 'status')}</span>` : html`<span class=${`mult ${multClass(m)}`} title=${vs}>${multText(m)}${many ? '' : ` ${multLabel(m)}`}</span>`;
-            })}</span>
-          </li>`;
-        })}
-      </ul>
-    </div>`}
-    <div class=${`bt-block bt-sub bt-hits ${open ? '' : 'folded'}`}>
-      ${hits ? html`<h4><button type="button" class="bt-fold" aria-expanded=${open} aria-controls=${listId} onClick=${hits.toggle}>
-          <span class="bt-fold-title">${title}</span><${Icon} name=${open ? 'chevUp' : 'chevDown'} size=${14} /></button></h4>`
-        : html`<h4>${title}</h4>`}
-      <ul class="bt-moves" id=${listId} hidden=${!open}>
-        ${open && incoming.map((x) => {
-          const details = x.info ? moveDetails(x.id, x.info) : null;
-          return html`<li key=${x.key} title=${details?.tip || undefined}>
-            ${moveMain(x.type, `${many ? `${speciesName(x.by.species)}: ` : ''}${x.label}`, details?.inline)}
-            ${x.m === null ? html`<span class="mult x1">${t('fx.status', 'status')}</span>` : html`<span class=${`mult ${multClass(x.m)} foe`}>${multText(x.m)} ${multLabel(x.m)}</span>`}
-          </li>`;
-        })}
-      </ul>
-    </div>`;
+  return html`<div class="bt-duel">
+    <div class="bt-duel-head">
+      <h4 class=${`bt-duel-title mine ${myOpen ? '' : 'folded'}`}>
+        ${myMoves.length > 0 && myMovesFold ? html`<button type="button" class="bt-fold" aria-expanded=${myOpen} aria-controls=${myListId} onClick=${myMovesFold.toggle}>
+            <span class="bt-fold-title">${myTitle}</span><${Icon} name=${myOpen ? 'chevUp' : 'chevDown'} size=${14} /></button>`
+          : html`<span class="bt-fold-title">${myTitle}</span>`}
+      </h4>
+      <h4 class=${`bt-duel-title foe ${open ? '' : 'folded'}`}>
+        ${hits ? html`<button type="button" class="bt-fold" aria-expanded=${open} aria-controls=${listId} onClick=${hits.toggle}>
+            <span class="bt-fold-title">${foeTitle}</span><${Icon} name=${open ? 'chevUp' : 'chevDown'} size=${14} /></button>`
+          : html`<span class="bt-fold-title">${foeTitle}</span>`}
+      </h4>
+      <div class="bt-duel-sprite mine" ...${monHoverProps(mon, gen)}><${Sprite} id=${mon.species} form=${mon.form} shiny=${mon.shiny} size=${40} gen=${gen} /></div>
+      <span class="bt-duel-vs px" aria-hidden="true">VS</span>
+      <div class=${`bt-duel-sprite foe ${many ? 'many' : ''}`}>${foes.map(({ f }) => html`<${Sprite} key=${`${f.species}:${f.level}`} id=${f.species} form=${f.form} shiny=${f.shiny} size=${many ? 32 : 40} gen=${gen} />`)}</div>
+    </div>
+    <div class="bt-duel-cols">
+      <div class=${`bt-duel-col mine ${myOpen ? '' : 'folded'}`}>
+        ${myMoves.length > 0 && html`<ul class="bt-moves" id=${myListId} hidden=${!myOpen}>
+          ${myOpen && myMoves.map(({ id, info }) => {
+            const details = moveDetails(id, info);
+            return html`<li key=${id} title=${details.tip}>
+              <div class="bt-move-top"><span class=${`type t-${info.type || 'normal'}`}><span class="bt-move-name">${moveName(id)}</span></span></div>
+              <div class="bt-move-bot">
+                <span class="bt-move-stat num">${details.stat}</span>
+                <span class="bt-mults">${foes.map(({ f, types }) => {
+                  const m = info.cls === 'status' || !info.type ? null : effectiveness(info.type, types, gen);
+                  const vs = many ? t('battle.vsMon', 'against {mon}', { mon: speciesName(f.species) }) : '';
+                  const tip = m === null ? `${vs ? `${vs} · ` : ''}${t('fx.status', 'status')}` : `${vs ? `${vs} · ` : ''}${multText(m)} ${multLabel(m)}`;
+                  return m === null ? html`<span class="mult x1" title=${tip}>${t('fx.status', 'status')}</span>` : html`<span class=${`mult ${multClass(m)}`} title=${tip}>${multText(m)}</span>`;
+                })}</span>
+              </div>
+            </li>`;
+          })}
+        </ul>`}
+      </div>
+      <div class=${`bt-duel-col foe bt-hits ${open ? '' : 'folded'}`}>
+        <ul class="bt-moves" id=${listId} hidden=${!open}>
+          ${open && incoming.map((x) => {
+            const details = x.info ? moveDetails(x.id, x.info) : null;
+            const tip = x.m === null ? t('fx.status', 'status') : `${multText(x.m)} ${multLabel(x.m)}`;
+            return html`<li key=${x.key} title=${details?.tip || undefined}>
+              <div class="bt-move-top"><span class=${`type t-${x.type || 'normal'}`}><span class="bt-move-name">${many ? `${speciesName(x.by.species)}: ` : ''}${x.label}</span></span></div>
+              <div class="bt-move-bot">
+                <span class="bt-move-stat num">${details?.stat || ''}</span>
+                ${x.m === null ? html`<span class="mult x1">${t('fx.status', 'status')}</span>` : html`<span class=${`mult ${multClass(x.m)} foe`} title=${tip}>${multText(x.m)}</span>`}
+              </div>
+            </li>`;
+          })}
+        </ul>
+      </div>
+    </div>
+  </div>`;
 }
 
 /**
@@ -709,8 +734,8 @@ function TeamCheck({ team, out, foe, typesOf, movesOf, gen, hideFoeMoves = false
         : hideFoeMoves && typeof mu.takesBy === 'number' ? t('battle.takesTipHidden', 'Its hardest hit: {mult}', { mult: multText(mu.takes) })
           : t('battle.takesTip', 'Hits it hardest: {move} ({mult})', { move: label(mu.takesBy), mult: multText(mu.takes) });
       // the one that is out: highlighted like the selected slot of a party menu (named for screen readers)
-      return html`<li key=${m.key || m.species} class=${`${isOut ? 'out' : ''} ${down ? 'down' : ''}`} title=${isOut ? t('battle.out', 'in battle') : undefined}>
-        <span class="bt-team-mon"><${Sprite} id=${m.species} shiny=${m.shiny} size=${30} gen=${gen} /><span class="bt-team-name">${monName(m)}</span>
+      return html`<li key=${m.key || m.species} class=${`${isOut ? 'out' : ''} ${down ? 'down' : ''}`}>
+        <span class="bt-team-mon" ...${monHoverProps(m, gen)}><${Sprite} id=${m.species} shiny=${m.shiny} size=${30} gen=${gen} /><span class="bt-team-name">${monName(m)}</span>
           ${isOut ? html`<span class="sr-only">(${t('battle.out', 'in battle')})</span>` : down ? html`<span class="bt-team-tag down">${t('battle.fainted', 'fainted')}</span>` : ''}</span>
         ${mu.deals == null ? html`<span class="mult x1">–</span>` : html`<span class=${`mult ${multClass(mu.deals)}`} title=${dealsTip} aria-label=${dealsTip}>${multText(mu.deals)}</span>`}
         ${mu.takes == null ? html`<span class="mult x1">–</span>` : html`<span class=${`mult ${multClass(mu.takes)} foe`} title=${takesTip} aria-label=${takesTip}>${multText(mu.takes)}</span>`}
@@ -896,7 +921,7 @@ export function useWildPanelCollapsed() {
  * sprites, level ranges, encounter percentages, method grouping, Gen 4 time-of-day / Gen 5 season tabs,
  * and Dupes Clause indicators.
  */
-export function WildPanel({ wild, here, gen, isRun, collapsed = false, onToggle }) {
+export function WildPanel({ wild, here, gen, isRun, collapsed = false, onToggle, sideCtl = null }) {
   const { doc, manifest, me, runData } = useApp();
   const [variant, setVariant] = useState(null);
   const [openMap, setOpenMap] = useState({});
@@ -926,10 +951,11 @@ export function WildPanel({ wild, here, gen, isRun, collapsed = false, onToggle 
     ${collapsed
       ? html`<span class="wild-badge num">${t('wild.speciesCount', '{n} species', { n: speciesSet.size })}</span>`
       : here?.name && html`<span class="wild-place ellipsis" title=${here.name}>${here.name}</span>`}
-    ${onToggle && html`<span class="bt-ctls">
-      <button type="button" class="btn ghost icon bt-ctl" title=${foldLabel} aria-label=${foldLabel} aria-expanded=${!collapsed} onClick=${onToggle}>
+    ${(sideCtl || onToggle) && html`<span class="bt-ctls">
+      ${sideCtl}
+      ${onToggle && html`<button type="button" class="btn ghost icon bt-ctl" title=${foldLabel} aria-label=${foldLabel} aria-expanded=${!collapsed} onClick=${onToggle}>
         <${Icon} name=${collapsed ? 'chevDown' : 'chevUp'} size=${14} />
-      </button>
+      </button>`}
     </span>`}
   </div>`;
 

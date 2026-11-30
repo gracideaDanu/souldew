@@ -19,6 +19,7 @@ import { MusicKeyTracker } from '/shared/live/location.mjs';
 import { probeGen67, runningVersion, locateCtrParty } from '/shared/live/gen67.mjs';
 import { PlayHome } from './playhome.mjs';
 import { PartyGrid } from './party.mjs';
+import { MonHoverCard } from './mondetail.mjs';
 import { PartnerScreens, PartnerTiles, usePartnerLayout, useScreenShare } from './partnerscreen.mjs';
 import { StatePanel, SaveAge, useSaveGuard, describeState, stateInfo, slotName, SHOT, MANUAL_SLOTS, AUTO_SLOT, otherCoreText } from './savestates.mjs';
 import { RunStrip, LinkedPairs, GroupTrack, BattlePanel, WildPanel, RulesDrawer, useBattlePanelPrefs, useWildPanelCollapsed, isLegendary } from './session-info.mjs';
@@ -46,8 +47,8 @@ import { rpsFor } from '../lib/worldrps.mjs';
 import { leadOf } from '/shared/worldicons.mjs';
 import { linkAllowed, linkedText, reasonText as linkReason, linkUnavailable, LinkBar, LINK_ASKS } from './linkplay.mjs';
 import { claimPad } from '../lib/padnav.mjs';
-import { dockSide, dockHeight, pictureFor, rightDockWidth, BAR_H, DOCK_W } from '../lib/playlayout.mjs';
-import { Dock, LiveStatus, SlowChip, FfScaleChip, AttentionCard, useAttention, useDockFold, useSize, revealIn } from './playdock.mjs';
+import { dockSide, dockHeight, pictureFor, rightDockWidth, panelSideOf, BAR_H, DOCK_W, DOCK_GAP, FOLDED } from '../lib/playlayout.mjs';
+import { Dock, LayoutButton, LiveStatus, SlowChip, FfScaleChip, AttentionCard, useAttention, useDockFold, useDockLayout, useSize, revealIn } from './playdock.mjs';
 import { TURBO_AUDIO, TURBO_AUDIO_EVENT, readTurboAudio, writeTurboAudio } from './settings/play.mjs';
 import { settingsLink } from '../lib/settingsindex.mjs';
 import { shinyThreshold } from '/shared/shiny.mjs';
@@ -393,7 +394,11 @@ export function GameSession({ session, mode }) {
   const barRef = useRef(null);
   const barSize = useSize(barRef);
   const dockRef = useRef(null);
-  const [folded, setFolded] = useDockFold();
+  const leftDockRef = useRef(null);
+  const [foldedRight, setFoldedRight] = useDockFold();
+  const [foldedLeft, setFoldedLeft] = useDockFold('sl-dock-folded-left');
+  const [dockLayout, dockActions] = useDockLayout();
+  const foldStateRef = useRef({});
   const attn = useAttention();
   const pl = usePartnerLayout();
   const [statesVer, setStatesVer] = useState(0); // bumped after every save → the open panel reads the list again
@@ -799,7 +804,15 @@ export function GameSession({ session, mode }) {
     const mod = (k.ctrl || k.meta) && !k.alt && !k.shift;
     const letter = (k.key || '').toLowerCase();
     if (mod && k.down && !k.repeat && letter === 'i' && modeRef.current === 'full') {
-      setFolded((f) => !f);
+      const fsState = foldStateRef.current;
+      if (fsState.side === 'bottom') {
+        if (fsState.hasRight) setFoldedRight((f) => !f);
+        else setFoldedLeft((f) => !f);
+      } else {
+        const anyOpen = (fsState.hasRight && !fsState.foldedRight) || (fsState.hasLeft && !fsState.foldedLeft);
+        if (fsState.hasRight) setFoldedRight(anyOpen);
+        if (fsState.hasLeft) setFoldedLeft(anyOpen);
+      }
       return true;
     }
     if (mod && k.down && !k.repeat && letter === 'b' && fromGame) {
@@ -2150,18 +2163,42 @@ export function GameSession({ session, mode }) {
   partnersShownRef.current = partnersShown;
   // (a partner in a battle: the strip under their picture – live tracking's view of it)
   const tgBelow = tg ? (slot, where) => html`<${BattleStrip} slot=${slot} variant=${where} />` : null;
-  // The dock (views/playdock.mjs): right of a tall picture, under a wide one – the side where the picture comes out
+  const linkOn = !!(linkPlay && linkSessions && linkPlay.phase !== 'idle');
+  const raidShown = isRun && !solo ? raidShownNow : null;
+  const wildEntry = romWild && here ? wildForLocation(romWild, here) : null;
+  const activeSet = new Set(['place', 'team']);
+  if (raidShown) activeSet.add('raid');
+  if (linkOn) activeSet.add('link');
+  if (wildEntry) activeSet.add('wild');
+  if (battle?.enemy) activeSet.add('battle');
+  if (partnersShown) activeSet.add('partners');
+  const leftActiveIds = dockLayout.left.filter((id) => activeSet.has(id));
+  const rightActiveIds = dockLayout.right.filter((id) => activeSet.has(id));
+  const hasLeft = leftActiveIds.length > 0;
+  const hasRight = rightActiveIds.length > 0;
+  // The dock (views/playdock.mjs): right/left of a tall picture, under a wide one – the side where the picture comes out
   // bigger (lib/playlayout.mjs), decided anew whenever the play area or the game's layout changes.
   const dockH = dockHeight(Math.max(1, slots.length));
-  const side = dockSide(area, arn, { dockH });
-  const pic = full && area ? pictureFor(area, arn, side, { dockH, folded }) : null;
-  // next to a tall picture with room to spare the dock widens and the partners' games get a column of their own – sized
-  // with the dock open, so it never changes while you play (a battle, folding)
-  const open = full && area ? pictureFor(area, arn, side, { dockH }) : null;
-  const dockW = side === 'right' && partnersShown && open ? rightDockWidth(area, Math.max(open.w, barSize?.w || 0)) : DOCK_W;
-  const wide = dockW >= DOCK_W + 220;
+  const side = dockSide(area, arn, { dockH, leftW: hasLeft ? DOCK_W : 0, rightW: hasRight ? DOCK_W : 0 });
+  const bottomFolded = hasRight ? foldedRight : foldedLeft;
+  // next to a tall picture with room to spare the right dock widens and the partners' games get a column of their own –
+  // sized with the docks open, so it never shifts while you play
+  const open = full && area ? pictureFor(area, arn, side, { dockH, leftW: hasLeft ? DOCK_W : 0, rightW: hasRight ? DOCK_W : 0 }) : null;
+  const pic = full && area ? pictureFor(area, arn, side, { dockH, leftW: hasLeft ? DOCK_W : 0, leftFolded: foldedLeft, rightW: hasRight ? DOCK_W : 0, rightFolded: foldedRight, folded: bottomFolded }) : null;
+  const leftSpace = hasLeft ? DOCK_W + DOCK_GAP : 0;
+  const rightHasPartners = hasRight && rightActiveIds.includes('partners') && rightActiveIds.length > 1;
+  const dockW = side === 'right' && rightHasPartners && open ? rightDockWidth(area, Math.max(open.w, barSize?.w || 0), 660, { leftSpace }) : DOCK_W;
+  const wide = side === 'right' && rightHasPartners && dockW >= DOCK_W + 220;
   // folding a dock that gives the picture nothing (it is limited the other way) leaves everything where it was
-  const keep = folded && pic && open && pic.w === open.w && pic.h === open.h;
+  const withLeftOpen = side !== 'bottom' && hasLeft && foldedLeft && area ? pictureFor(area, arn, side, { dockH, leftW: DOCK_W, leftFolded: false, rightW: hasRight ? DOCK_W : 0, rightFolded: foldedRight }) : pic;
+  const keepLeft = side !== 'bottom' && hasLeft && foldedLeft && !!pic && !!withLeftOpen && pic.w === withLeftOpen.w && pic.h === withLeftOpen.h;
+  const withRightOpen = side !== 'bottom' && hasRight && foldedRight && area ? pictureFor(area, arn, side, { dockH, leftW: hasLeft ? DOCK_W : 0, leftFolded: foldedLeft, rightW: DOCK_W, rightFolded: false }) : pic;
+  const keepRight = side !== 'bottom' && hasRight && foldedRight && !!pic && !!withRightOpen && pic.w === withRightOpen.w && pic.h === withRightOpen.h;
+  const keepBottom = side === 'bottom' && bottomFolded && !!pic && !!open && pic.w === open.w && pic.h === open.h;
+  const leftCol = side !== 'bottom' && hasLeft ? (foldedLeft && !keepLeft ? FOLDED : DOCK_W) : 0;
+  const rightCol = side !== 'bottom' && hasRight ? (foldedRight && !keepRight ? FOLDED : dockW) : 0;
+  foldStateRef.current = { side, hasLeft, hasRight, foldedLeft, foldedRight };
+  const dockFoldedFor = (id) => (side === 'bottom' ? bottomFolded : panelSideOf(dockLayout, id) === 'left' ? foldedLeft : foldedRight);
   const hereArea = isRun && here && doc && manifest ? areaOfHere(doc, manifest, genOfRun(manifest, runData), here) : null;
   // the level cap against your strongest Pokémon (as RunStrip shows it) – for the strip's dot and the attention card
   const capNow = (() => {
@@ -2355,22 +2392,53 @@ ${!target.link && html`          ${btn(paused ? 'resume' : 'pause', t('keys.paus
       ? { kind: 'cap', section: 'place', title: t('attn.capOver', 'Over the level cap: Lv {lv} > {cap}', { lv: capNow.top, cap: capNow.cap }), text: t('attn.capOverText', 'Box or swap before the next boss.') }
       : { kind: 'cap', section: 'place', title: t('attn.capAt', 'Level cap reached: Lv {cap}', { cap: capNow.cap }), text: capNow.boss?.name ? t('attn.capNext', 'Next: {boss}', { boss: capNow.boss.name }) : '' });
   }, [capKey]);
-  // a battle starts while the dock is folded: its helper is one click away
+  // a battle starts while the battle dock is folded: its helper is one click away
   const battleKey = battle?.enemy ? `${battle.kind}:${battle.enemy.species}:${battle.enemy.level}` : null;
   const battleSeen = useRef(null);
   useEffect(() => {
     const prev = battleSeen.current;
     battleSeen.current = battleKey;
-    if (!battleKey || prev || !folded || mode !== 'full') return;
+    if (!battleKey || prev || !dockFoldedFor('battle') || mode !== 'full') return;
     const f = battle.enemy;
     attnShow({ kind: 'battle', section: 'battle', title: battle.kind === 'trainer' ? t('attn.trainer', 'Trainer battle: {mon} Lv {lv}', { mon: speciesName(f.species), lv: f.level })
       : t('attn.wild', 'Wild {mon} Lv {lv}', { mon: speciesName(f.species), lv: f.level }), text: t('attn.battleHelp', 'The battle helper is ready in the panel.') });
   }, [battleKey]);
 
   // ---- the dock's parts ------------------------------------------------------------------------------------------------
+  const groups = isRun && names && !solo && !isTogether(manifest);
+  const showWildCfg = !gameGen || (gameGen >= 3 && gameGen <= 5) || !!wildEntry;
+  const showRunMulti = isRun && !solo;
+  const panelsMeta = [
+    (showRunMulti || !!raidShown) && { id: 'raid', label: t('raid.title', 'Raid'), icon: 'bolt', active: !!raidShown },
+    (showRunMulti || linkOn) && { id: 'link', label: t('linkplay.title', 'Link'), icon: 'link', active: linkOn },
+    { id: 'place', label: t('dock.place', 'Place and rules'), icon: 'map', active: true },
+    showWildCfg && { id: 'wild', label: t('wild.title', 'Wild Pokémon'), icon: 'search', active: !!wildEntry },
+    { id: 'battle', label: t('battle.title', 'Battle'), icon: 'bolt', active: !!battle?.enemy },
+    { id: 'team', label: groups ? t('pairs.titleGroup', 'Linked groups') : t('play.yourTeam', 'Your team'), icon: groups ? 'link' : 'ball', active: true },
+    (showRunMulti || partnersShown) && { id: 'partners', label: t('ps.screens', 'Partner screens'), icon: 'eye', active: partnersShown },
+  ].filter(Boolean);
+  const makeSideCtl = (id) => {
+    if (side === 'bottom') return null;
+    const onLeft = panelSideOf(dockLayout, id) === 'left';
+    const tip = onLeft ? t('dock.moveRight', 'Move to right panel') : t('dock.moveLeft', 'Move to left panel');
+    return html`<button type="button" class="btn ghost icon bt-ctl dock-sec-swap" title=${tip} aria-label=${tip}
+      onClick=${() => dockActions.moveSide(id)}><${Icon} name=${onLeft ? 'panelRight' : 'panelLeft'} size=${14} /></button>`;
+  };
   const head = html`<div class="dock-title"><b class="ellipsis" title=${target.label}>${target.label}</b>
       ${phase === 'running' && html`<${SaveAge} savedAt=${guard.savedAt} hasSave=${guard.hasSave} dirty=${guard.dirty} />`}</div>
     ${isRun && html`<button class="btn small ghost" onClick=${() => navigate('soullink', { run: target.runId })}><${Icon} name="link" size=${14} />${t('play.board', 'Board')}</button>`}
+    <${LayoutButton} layout=${dockLayout} panels=${panelsMeta} side=${side} onMoveSide=${dockActions.moveSide} onReorder=${dockActions.reorder}
+      onPreset=${(preset) => {
+        if (preset === 'reset') {
+          dockActions.applyPreset('reset');
+          setPanelPrefs({ collapsed: false });
+          setWildCollapsed(false);
+          setFoldedLeft(false);
+          setFoldedRight(false);
+        } else {
+          dockActions.applyPreset(preset);
+        }
+      }} />
     <button class="btn icon ghost" title=${t('play.close', 'Close game')} aria-label=${t('play.close', 'Close game')} onClick=${actions.close}><${Icon} name="close" size=${14} /></button>`;
   const placeEl = html`
     ${slow && html`<${SlowChip} slow=${slow} isDs=${isDs} native=${nativeOn} onClose=${() => { setSlow(null); focusGame(); }} />`}
@@ -2378,8 +2446,7 @@ ${!target.link && html`          ${btn(paused ? 'resume' : 'pause', t('keys.paus
     <${LocationSign} here=${here} live=${liveState.status === 'live'} isRun=${isRun} game=${liveRef.current?.entry} />
     ${isRun && names && html`<${RunStrip} mine=${myParty} onRules=${() => setRulesOpen(true)} />`}`;
   const battleEl = battle?.enemy && html`<${BattlePanel} battle=${battle} mine=${myParty} gen=${gameGen} game=${liveGame} isRun=${isRun}
-    collapsed=${panelPrefs.collapsed} onPrefs=${setPanelPrefs} hitsOpen=${panelPrefs.hits} movesOpen=${panelPrefs.moves} myMovesOpen=${panelPrefs.myMoves} here=${here} noMoves=${features?.moves === 'no'} />`;
-  const groups = isRun && names && !solo && !isTogether(manifest);
+    collapsed=${panelPrefs.collapsed} onPrefs=${setPanelPrefs} hitsOpen=${panelPrefs.hits} movesOpen=${panelPrefs.moves} myMovesOpen=${panelPrefs.myMoves} here=${here} noMoves=${features?.moves === 'no'} sideCtl=${makeSideCtl('battle')} />`;
   const teamEl = html`
     <${LiveStatus} status=${liveState.status} phase=${phase} names=${names} me=${me} others=${others}
       extra=${html`${worldOk && worldSupported && html`<${WorldToggle} on=${worldOn} onChange=${setWorldOn} live=${worldNear} follow=${followOn} onFollow=${worldOwnFollow ? setFollowOn : null} />`}
@@ -2399,58 +2466,103 @@ ${!target.link && html`          ${btn(paused ? 'resume' : 'pause', t('keys.paus
       : isRun && names
         ? html`<${LinkedPairs} mine=${myParty} gen=${gameGen} compact=${!!battle?.enemy} />`
         : liveState.status !== 'unsupported' && liveState.status !== 'hack' && html`<${PartyGrid} party=${myParty} gen=${gameGen} compact layout=${side === 'bottom' ? 'row' : 'grid'}
-          accent="var(--p1)" label=${t('play.yourTeam', 'Your team')} noItems=${features?.items === 'no'} />`}`;
-  // the link session (trades and battles, views/linkplay.mjs): its bar lives in the dock while the game is big – first on
-  // the right, next to the place at the bottom; the folded strip shows its dot (and a question waits over the game)
-  const linkOn = !!(linkPlay && linkSessions && linkPlay.phase !== 'idle');
-  const raidShown = isRun && !solo ? raidShownNow : null;
+          accent="var(--p1)" label=${t('play.yourTeam', 'Your team')} noItems=${features?.items === 'no'} hoverStats />`}`;
   const linkAsks = linkOn && LINK_ASKS.includes(linkPlay.phase);
-  const linkSec = linkOn && { id: 'link', label: t('linkplay.title', 'Link'), icon: 'link', node: html`<${LinkBar} inline />`, dot: linkAsks ? 'warn' : 'live' };
-  // a raid (views/raid.mjs): first in the dock while there is one to show – the invite, the pool, the result
-  const raidSec = raidShown && { id: 'raid', label: t('raid.title', 'Raid'), icon: 'bolt', node: html`<${RaidDock} species=${battle?.kind === 'trainer' ? battle.enemy?.species : null} gen=${gameGen} />`, dot: raidShown.asks ? 'warn' : 'live' };
+  const linkSec = linkOn && { id: 'link', label: t('linkplay.title', 'Link'), icon: 'link', node: html`<${LinkBar} inline />`, dot: linkAsks ? 'warn' : 'live', collapsed: !!dockLayout.collapsed.link };
+  const raidSec = raidShown && { id: 'raid', label: t('raid.title', 'Raid'), icon: 'bolt', node: html`<${RaidDock} species=${battle?.kind === 'trainer' ? battle.enemy?.species : null} gen=${gameGen} />`, dot: raidShown.asks ? 'warn' : 'live', collapsed: !!dockLayout.collapsed.raid };
+  const placeSummary = capNow?.cap ? `${here?.name ? `${here.name} · ` : ''}${t('cap.title', 'Level cap')} ${capNow.cap}` : here?.name || '';
   const placeSec = { id: 'place', label: t('dock.place', 'Place and rules'), icon: 'map', node: placeEl,
-    dot: capNow?.state === 'over' ? 'bad' : capNow?.state === 'at' || capNow?.state === 'near' || slow || ffHint ? 'warn' : '' };
-  const wildEl = romWild && here && wildForLocation(romWild, here) && html`<${WildPanel} wild=${romWild} here=${here} gen=${gameGen} isRun=${isRun}
-    collapsed=${wildCollapsed} onToggle=${() => setWildCollapsed((v) => !v)} />`;
-  const wildSec = wildEl && { id: 'wild', label: t('wild.title', 'Wild Pokémon'), icon: 'search', node: wildEl };
-  const sections = [
-    raidSec,
-    ...(side === 'bottom' ? [placeSec, linkSec] : [linkSec, placeSec]),
-    wildSec,
-    battleEl && { id: 'battle', label: t('battle.title', 'Battle'), icon: 'bolt', node: battleEl, dot: 'live' },
-    { id: 'team', label: groups ? t('pairs.titleGroup', 'Linked groups') : t('play.yourTeam', 'Your team'), icon: groups ? 'link' : 'ball',
-      node: html`<div class="screen dock-screen">${teamEl}</div>` },
-    partnersShown && { id: 'partners', label: t('ps.screens', 'Partner screens'), icon: 'eye',
-      node: html`<${PartnerTiles} link=${link} system=${target.system} side=${side} pl=${pl} below=${tgBelow}
-        box=${wide ? { w: dockW - DOCK_W - 12, h: (area?.h || 600) - 40 } : { w: DOCK_W, h: 380 }} />` },
-  ].filter(Boolean);
-  const who = partnersShown ? others.map((s) => ({ slot: s, name: names[s]?.name || s.toUpperCase(), on: !!onlineSlots?.has(s) })) : [];
-  const showAttn = (item) => {
-    setFolded(false);
-    requestAnimationFrame(() => requestAnimationFrame(() => revealIn(dockRef.current, item.section, item.area)));
+    dot: capNow?.state === 'over' ? 'bad' : capNow?.state === 'at' || capNow?.state === 'near' || slow || ffHint ? 'warn' : '',
+    collapsed: !!dockLayout.collapsed.place, summary: placeSummary };
+  const wildEl = wildEntry && html`<${WildPanel} wild=${romWild} here=${here} gen=${gameGen} isRun=${isRun}
+    collapsed=${wildCollapsed} onToggle=${() => setWildCollapsed((v) => !v)} sideCtl=${makeSideCtl('wild')} />`;
+  const wildSec = wildEl && { id: 'wild', label: t('wild.title', 'Wild Pokémon'), icon: 'search', node: wildEl, ownFold: true, collapsed: wildCollapsed };
+  const teamMons = myParty.filter((m) => m && !m.isEgg);
+  const teamAlive = teamMons.filter((m) => !(m.maxHp > 0 && m.hp === 0)).length;
+  const partnersOnLeft = panelSideOf(dockLayout, 'partners') === 'left';
+  const partnersInRight = !partnersOnLeft;
+  const partnersBox = partnersInRight && wide
+    ? { w: dockW - DOCK_W - 12, h: (area?.h || 600) - 40 }
+    : (partnersOnLeft ? leftActiveIds.length === 1 : rightActiveIds.length === 1) && side !== 'bottom'
+      ? { w: DOCK_W, h: (area?.h || 600) - 40 }
+      : { w: DOCK_W, h: 380 };
+  const partnersSec = partnersShown && { id: 'partners', label: t('ps.screens', 'Partner screens'), icon: 'eye',
+    collapsed: !!dockLayout.collapsed.partners,
+    summary: `${others.filter((s) => onlineSlots?.has(s)).length}/${others.length}`,
+    node: html`<${PartnerTiles} link=${link} system=${target.system} side=${side === 'bottom' ? 'bottom' : 'right'} pl=${pl} below=${tgBelow} box=${partnersBox} />` };
+  const secById = {
+    raid: raidSec,
+    link: linkSec,
+    place: placeSec,
+    wild: wildSec,
+    battle: battleEl && { id: 'battle', label: t('battle.title', 'Battle'), icon: 'bolt', node: battleEl, dot: 'live', ownFold: true, collapsed: panelPrefs.collapsed },
+    team: { id: 'team', label: groups ? t('pairs.titleGroup', 'Linked groups') : t('play.yourTeam', 'Your team'), icon: groups ? 'link' : 'ball',
+      node: html`<div class="screen dock-screen">${teamEl}</div>`, collapsed: !!dockLayout.collapsed.team, summary: teamMons.length ? `${teamAlive}/${teamMons.length}` : '' },
+    partners: partnersSec,
   };
-  // the stage is as wide as the picture (or the game bar, when that is wider), the dock right next to it
+  const leftSections = dockLayout.left.map((id) => secById[id]).filter(Boolean);
+  const rightSections = dockLayout.right.map((id) => secById[id]).filter(Boolean);
+  const who = partnersShown ? others.map((s) => ({ slot: s, name: names[s]?.name || s.toUpperCase(), on: !!onlineSlots?.has(s) })) : [];
+  const expandSection = (id) => {
+    if (id === 'battle') setPanelPrefs({ collapsed: false });
+    else if (id === 'wild') setWildCollapsed(false);
+    else dockActions.setCollapsed(id, false);
+  };
+  const toggleSection = (id) => {
+    if (id === 'battle') setPanelPrefs({ collapsed: !panelPrefs.collapsed });
+    else if (id === 'wild') setWildCollapsed((v) => !v);
+    else dockActions.toggleCollapsed(id);
+  };
+  const showAttn = (item) => {
+    if (side === 'bottom') {
+      if (hasRight) setFoldedRight(false);
+      else setFoldedLeft(false);
+    } else if (panelSideOf(dockLayout, item.section) === 'left') {
+      setFoldedLeft(false);
+    } else {
+      setFoldedRight(false);
+    }
+    expandSection(item.section);
+    requestAnimationFrame(() => requestAnimationFrame(() => revealIn(bodyRef.current, item.section, item.area)));
+  };
+  // the stage is as wide as the picture (or the game bar, when that is wider), the dock(s) beside it
   const stageW = pic ? Math.max(pic.w, barSize?.w || 0) : 0;
-  const sizes = pic ? `--pic-w:${pic.w}px;--pic-h:${pic.h}px;--stage-w:${stageW}px;--dock-w:${dockW}px;--dock-h:${dockH}px;--bar-h:${BAR_H}px` : '';
-  return html`<div class=${`session ${mode} ${full ? `dock-${side} ${folded ? 'dock-folded' : ''} ${keep ? 'dock-keep' : ''} ${pic ? 'sized' : ''}` : ''} ${fs && full ? 'is-fs' : ''} ${isDs ? 'ds' : ''}`} data-v=${docVersion} style=${sizes}>
+  const dockCls = side === 'bottom'
+    ? `dock-bottom ${bottomFolded ? 'dock-folded' : ''} ${keepBottom ? 'dock-keep' : ''}`
+    : hasLeft && hasRight ? 'dock-both' : hasLeft ? 'dock-left-only' : 'dock-right';
+  const sizes = [
+    `--left-col:${leftCol}px`,
+    `--right-col:${rightCol}px`,
+    pic ? `--pic-w:${pic.w}px;--pic-h:${pic.h}px;--stage-w:${stageW}px;--dock-w:${dockW}px;--dock-h:${dockH}px;--bar-h:${BAR_H}px` : '',
+  ].filter(Boolean).join(';');
+  return html`<div class=${`session ${mode} ${full ? `${dockCls} ${pic ? 'sized' : ''}` : ''} ${fs && full ? 'is-fs' : ''} ${isDs ? 'ds' : ''}`} data-v=${docVersion} style=${sizes}>
     <div class="mini-head">
       <${Led} on=${phase === 'running' && !paused} color="green" /><span class="grow ellipsis">${target.label}</span>
       ${btn('close', t('play.close', 'Close game'), actions.close)}
     </div>
     <div class="session-body" ref=${bodyRef}>
+      ${full && side !== 'bottom' && hasLeft && html`<${Dock} side="left" folded=${foldedLeft} onFold=${setFoldedLeft} head=${!hasRight ? head : null}
+        secondaryTitle=${hasRight ? t('dock.leftTitle', 'Left panel') : ''} sections=${leftSections} who=${partnersOnLeft ? who : []} dockRef=${leftDockRef} keep=${keepLeft}
+        onMoveSide=${(id) => dockActions.moveSide(id)} onToggleSection=${toggleSection} onExpandSection=${expandSection} />`}
       <div class="session-stage">
         ${screenEl}
         ${barEl}
         ${statesOpen && full && html`<${StatePanel} id=${target.stateId} core=${core} gen=${gameGen} version=${statesVer} selected=${sel}
           onClose=${closeStates} onSave=${(n) => actions.quicksave(n)} onLoad=${(n) => { setStatesOpen(false); actions.quickload(n); }} />`}
-        ${full && folded && linkAsks && html`<${LinkBar} stage />`}
-        ${full && folded && !linkAsks && raidShown && (raidShown.asks || raidShown.over || raidShown.phase === 'countdown') && html`<${RaidDock} stage species=${battle?.enemy?.species} gen=${gameGen} />`}
+        ${full && dockFoldedFor('link') && linkAsks && html`<${LinkBar} stage />`}
+        ${full && dockFoldedFor('raid') && !linkAsks && raidShown && (raidShown.asks || raidShown.over || raidShown.phase === 'countdown') && html`<${RaidDock} stage species=${battle?.enemy?.species} gen=${gameGen} />`}
         ${full && html`<${AttentionCard} attn=${attn} onShow=${showAttn} />`}
       </div>
-      ${full && html`<${Dock} side=${side} folded=${folded} onFold=${setFolded} head=${head} sections=${sections} who=${who} dockRef=${dockRef} wide=${wide} />`}
+      ${full && side !== 'bottom' && hasRight && html`<${Dock} side="right" folded=${foldedRight} onFold=${setFoldedRight} head=${head}
+        sections=${rightSections} who=${partnersInRight ? who : []} dockRef=${dockRef} wide=${wide} keep=${keepRight}
+        onMoveSide=${(id) => dockActions.moveSide(id)} onToggleSection=${toggleSection} onExpandSection=${expandSection} />`}
+      ${full && side === 'bottom' && html`<${Dock} side="bottom" folded=${bottomFolded} onFold=${hasRight ? setFoldedRight : setFoldedLeft} head=${head}
+        sections=${[...leftSections, ...rightSections]} who=${who} dockRef=${dockRef} keep=${keepBottom}
+        onToggleSection=${toggleSection} onExpandSection=${expandSection} />`}
       ${partnersShown && html`<${PartnerScreens} link=${link} system=${target.system} pl=${pl} below=${tgBelow} />`}
       ${giftFor && html`<${GiftDialog} slot=${giftFor} onClose=${() => { setGiftFor(null); focusGame(); }} />`}
       ${watchFor && html`<${WatchModal} slot=${watchFor} onClose=${() => { setWatchFor(null); focusGame(); }} />`}
+      ${full && html`<${MonHoverCard} party=${myParty} />`}
     </div>
     ${inserting && html`<${CartInsert} target=${target} color=${game?.color} sound=${status?.config?.sounds !== false}
       onDone=${() => { setInserting(false); focusGame(); }} />`}

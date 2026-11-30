@@ -11,6 +11,8 @@ import { gbItemKey } from '/shared/giftitems.mjs';
 let P = null;
 let CATALOG = { games: [], hacks: [] };
 let GEN4 = null;
+let ABILITIES = null;
+let ABILITY_LOADING = null;
 
 export async function loadData() {
   const [p, c, g] = await Promise.all([
@@ -103,6 +105,50 @@ export function typeLabel(type) {
 export function moveName(id, lang = currentLang()) {
   const l = P?.moves?.[lang] ? lang : 'en';
   return P?.moves?.[l]?.[id] || '';
+}
+
+/** Base stats in Showdown order (`[HP, Atk, Def, SpA, SpD, Spe]`, or 5-stat `[HP, Atk, Def, Spe, Spc]` in Gen 1) for a generation; null when unknown. */
+export function baseStatsFor(id, gen = 7) {
+  if (!P || !id || id > FAKEMON) return null;
+  const past = P.baseStatsGen?.[id];
+  let stats = P.baseStats?.[id];
+  if (past) {
+    const keys = Object.keys(past).map(Number).sort((a, b) => a - b);
+    const k = keys.find((x) => x >= gen);
+    if (k !== undefined) stats = past[k];
+  }
+  if (!Array.isArray(stats) || stats.length < 6) return null;
+  if (gen === 1) {
+    const spc = Number.isInteger(P.gen1Special?.[id]) ? P.gen1Special[id] : stats[3];
+    return [stats[0], stats[1], stats[2], stats[5], spc];
+  }
+  return stats.slice(0, 6);
+}
+
+/** Lazy-loads ability flavor descriptions from `/shared/data/abilities.json` (shared across hover cards). */
+export function loadAbilityDescs() {
+  if (ABILITIES) return Promise.resolve(ABILITIES);
+  if (!ABILITY_LOADING) {
+    ABILITY_LOADING = fetch('/shared/data/abilities.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        ABILITIES = d?.desc || null;
+        if (!ABILITIES) ABILITY_LOADING = null;
+        return ABILITIES;
+      })
+      .catch(() => {
+        ABILITY_LOADING = null;
+        return null;
+      });
+  }
+  return ABILITY_LOADING;
+}
+
+/** Short in-game flavor description for an ability id; '' when not loaded or unknown. */
+export function abilityDesc(id, lang = currentLang()) {
+  if (!ABILITIES || !Number.isInteger(id) || id <= 0) return '';
+  const l = ABILITIES[lang] ? lang : 'en';
+  return ABILITIES[l]?.[id] || ABILITIES.en?.[id] || '';
 }
 
 /** An ability's name by its number (the games number them alike from Gen 3 on); '' when unknown. */

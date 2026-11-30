@@ -1005,7 +1005,7 @@ html, body { background: var(--bg-bottom, #0f0e13); }
 html[data-theme='contrast'] { --bg-top: #0a0a0d; --bg-mid: #050507; --bg-bottom: #000; }
 .rail { background: linear-gradient(180deg, #1f1e25 0%, #17161c 55%, #111015 100%); }
 /* Scroll areas keep room for the scroll bar, so content never jumps sideways when it appears. */
-.main, .modal-body, .rules-drawer-body, .dock.right, .run-menu { scrollbar-gutter: stable; }
+.main, .modal-body, .rules-drawer-body, .dock.left, .dock.right, .run-menu { scrollbar-gutter: stable; }
 
 /* brand: the app icon + the wordmark "souldew" (always lowercase) */
 .brand { gap: 10px; padding: 0 6px 8px; }

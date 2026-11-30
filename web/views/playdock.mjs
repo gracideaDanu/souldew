@@ -5,7 +5,7 @@
 // on this computer), the strip still shows what matters (a battle, the level cap, who is online) and brings it back.
 // Also here: the "something happened" card over the top of the game (useAttention) and the compact notice that this
 // computer can't keep full speed (SlowChip), and the one that the 3DS resolution holds back fast-forward (FfScaleChip).
-import { html, useState, useEffect, useRef, useCallback } from '/vendor/htm-preact.mjs';
+import { html, useState, useEffect, useRef, useCallback, useMemo } from '/vendor/htm-preact.mjs';
 import { useApp, Led } from '../lib/ui.mjs';
 import { Icon } from '../lib/icons.mjs';
 import { t, ago } from '../lib/i18n.mjs';
@@ -13,15 +13,16 @@ import { shortcut } from '../lib/platform.mjs';
 import { live } from '../lib/run.mjs';
 import { GPU_LABELS } from './settings/about.mjs';
 import { settingsLink } from '../lib/settingsindex.mjs';
-import { initials } from '../lib/playlayout.mjs';
+import { initials, normalizeDockLayout, movePanelSide, reorderPanel, togglePanelCollapsed, applyLayoutPreset } from '../lib/playlayout.mjs';
 
 const FOLD_KEY = 'sl-dock-folded';
+const LAYOUT_KEY = 'sl-dock-layout';
 
 /** [folded, setFolded] – the dock folded to its strip, remembered on this computer. */
-export function useDockFold() {
+export function useDockFold(key = FOLD_KEY) {
   const [folded, set] = useState(() => {
     try {
-      return localStorage.getItem(FOLD_KEY) === '1';
+      return localStorage.getItem(key) === '1';
     } catch {
       return false;
     }
@@ -29,13 +30,44 @@ export function useDockFold() {
   const setFolded = useCallback((v) => set((prev) => {
     const next = typeof v === 'function' ? v(prev) : !!v;
     try {
-      localStorage.setItem(FOLD_KEY, next ? '1' : '0');
+      localStorage.setItem(key, next ? '1' : '0');
+    } catch {
+      // private mode: this session only
+    }
+    return next;
+  }), [key]);
+  return [folded, setFolded];
+}
+
+function readDockLayout() {
+  try {
+    const raw = localStorage.getItem(LAYOUT_KEY);
+    return normalizeDockLayout(raw ? JSON.parse(raw) : null);
+  } catch {
+    return normalizeDockLayout(null);
+  }
+}
+
+/** [layout, actions] – persisted panel sides, order and collapse state in this profile. */
+export function useDockLayout() {
+  const [layout, set] = useState(readDockLayout);
+  const update = useCallback((fn) => set((prev) => {
+    const next = normalizeDockLayout(fn(prev));
+    try {
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(next));
     } catch {
       // private mode: this session only
     }
     return next;
   }), []);
-  return [folded, setFolded];
+  const actions = useMemo(() => ({
+    moveSide: (id, targetSide = null) => update((prev) => movePanelSide(prev, id, targetSide)),
+    reorder: (id, dir, visibleIds = null) => update((prev) => reorderPanel(prev, id, dir, visibleIds)),
+    setCollapsed: (id, value) => update((prev) => togglePanelCollapsed(prev, id, !!value)),
+    toggleCollapsed: (id) => update((prev) => togglePanelCollapsed(prev, id)),
+    applyPreset: (preset) => update((prev) => applyLayoutPreset(prev, preset)),
+  }), [update]);
+  return [layout, actions];
 }
 
 /** { w, h } of an element, kept up to date (null until it is measured). */
@@ -75,29 +107,99 @@ export function revealIn(root, id, area = null) {
 }
 
 /**
- * The dock.
- *   side     – 'right' | 'bottom'
- *   folded   – only the strip; onFold(bool) folds / unfolds
- *   head     – title row (name, save age, Board, Close)
- *   sections – [{ id, label, icon, node, dot }] in order; dot: '' | 'live' | 'warn' | 'bad' – also shown on the strip
- *   who      – [{ slot, name, on }] the partners, as initials on the strip
- *   dockRef  – the element, for revealIn
- *   wide     – the right dock has room for a second column (the partners)
+ * Panel layout button + popover in the dock header: reorder panels, move panels between the left and right docks,
+ * switch presets, or reset to defaults.
  */
-export function Dock({ side, folded, onFold, head, sections, who = [], dockRef, wide = false }) {
-  const foldLabel = t('dock.fold', 'Fold the panel');
-  const openLabel = t('dock.unfold', 'Show the panel');
+export function LayoutButton({ layout, panels, side, onMoveSide, onReorder, onPreset }) {
+  const [open, setOpen, wrap] = usePop();
+  const title = t('dock.layout', 'Panel layout');
+  const byId = Object.fromEntries(panels.map((p) => [p.id, p]));
+  const visibleIds = panels.map((p) => p.id);
+  const leftList = layout.left.map((id) => byId[id]).filter(Boolean);
+  const rightList = layout.right.map((id) => byId[id]).filter(Boolean);
+  const isRightOnly = layout.left.length === 0;
+  const isSplit = layout.left.length > 0 && layout.right.length > 0;
+  const renderGroup = (groupSide, list, heading, emptyText) => html`<div class="dl-group">
+    <div class="dl-group-h"><span>${heading}</span></div>
+    ${list.length === 0
+      ? html`<p class="dl-empty tiny muted">${emptyText}</p>`
+      : list.map((p, i) => {
+        const upLabel = t('dock.moveUpNamed', 'Move {name} up', { name: p.label });
+        const downLabel = t('dock.moveDownNamed', 'Move {name} down', { name: p.label });
+        const swapLabel = groupSide === 'left'
+          ? t('dock.moveRightNamed', 'Move {name} to right panel', { name: p.label })
+          : t('dock.moveLeftNamed', 'Move {name} to left panel', { name: p.label });
+        return html`<div class=${`dl-row ${p.active ? '' : 'inactive'}`} key=${p.id}
+          title=${p.active ? p.label : t('dock.inactiveHint', 'Shown automatically when active')}>
+          <${Icon} name=${p.icon} size=${13} />
+          <span class="dl-name ellipsis">${p.label}</span>
+          <span class="dl-ctls">
+            <button type="button" class="btn icon ghost" disabled=${i === 0} title=${t('dock.moveUp', 'Move up')} aria-label=${upLabel}
+              onClick=${() => onReorder(p.id, -1, visibleIds)}><${Icon} name="chevUp" size=${12} /></button>
+            <button type="button" class="btn icon ghost" disabled=${i === list.length - 1} title=${t('dock.moveDown', 'Move down')} aria-label=${downLabel}
+              onClick=${() => onReorder(p.id, 1, visibleIds)}><${Icon} name="chevDown" size=${12} /></button>
+            <button type="button" class="btn icon ghost" title=${groupSide === 'left' ? t('dock.moveRight', 'Move to right panel') : t('dock.moveLeft', 'Move to left panel')}
+              aria-label=${swapLabel} onClick=${() => onMoveSide(p.id, groupSide === 'left' ? 'right' : 'left')}>
+              <${Icon} name=${groupSide === 'left' ? 'panelRight' : 'panelLeft'} size=${13} /></button>
+          </span>
+        </div>`;
+      })}
+  </div>`;
+
+  return html`<div class="dock-layout-wrap" ref=${wrap}>
+    <button type="button" class="btn icon ghost dock-layout-btn" title=${title} aria-label=${title}
+      aria-expanded=${open} aria-haspopup="dialog" onClick=${() => setOpen((v) => !v)}>
+      <${Icon} name="tiles" size=${16} />
+    </button>
+    ${open && html`<div class="note dock-layout-pop" role="dialog" aria-label=${title}>
+      <div class="dl-head">
+        <b class="px">${title}</b>
+        <button type="button" class="btn small ghost" onClick=${() => onPreset('reset')}>
+          <${Icon} name="reset" size=${12} />${t('dock.resetLayout', 'Reset')}</button>
+      </div>
+      <div class="dl-presets" role="group" aria-label=${t('dock.presets', 'Layout presets')}>
+        <button type="button" class=${`dl-preset ${isRightOnly ? 'on' : ''}`} onClick=${() => onPreset('right')}>${t('dock.presetRight', 'Right only')}</button>
+        <button type="button" class=${`dl-preset ${isSplit ? 'on' : ''}`} onClick=${() => onPreset('split')}>${t('dock.presetSplit', 'Left & Right')}</button>
+      </div>
+      ${renderGroup('left', leftList, t('dock.leftTitle', 'Left panel'), t('dock.emptyLeft', 'Move a panel here to open the left side.'))}
+      ${renderGroup('right', rightList, t('dock.rightTitle', 'Right panel'), t('dock.emptyRight', 'Move a panel here to use the right side.'))}
+      ${side === 'bottom' && html`<p class="tiny muted dl-note">${t('dock.bottomNote', 'Wide screen: panels appear in order along the bottom.')}</p>`}
+    </div>`}
+  </div>`;
+}
+
+/**
+ * The dock.
+ *   side            – 'left' | 'right' | 'bottom'
+ *   folded          – only the strip; onFold(bool) folds / unfolds
+ *   head            – title row (name, save age, Board, Layout, Close)
+ *   secondaryTitle  – label shown in a secondary dock's header when both left & right docks are open
+ *   sections        – [{ id, label, icon, node, dot, collapsed, summary, ownFold }] in order
+ *   who             – [{ slot, name, on }] the partners, as initials on the strip
+ *   dockRef         – the element, for revealIn
+ *   wide            – the right dock has room for a second column (the partners)
+ *   keep            – folded without shrinking/growing the picture
+ *   onMoveSide      – optional handler (id) to swap a section between left/right docks
+ *   onToggleSection – optional handler (id) to toggle section collapse
+ *   onExpandSection – optional handler (id) invoked when clicking a section icon on the folded strip
+ */
+export function Dock({ side, folded, onFold, head, secondaryTitle = '', sections, who = [], dockRef, wide = false, keep = false, onMoveSide = null, onToggleSection = null, onExpandSection = null }) {
+  const foldLabel = side === 'left' ? t('dock.foldLeft', 'Fold left panel') : t('dock.fold', 'Fold the panel');
+  const openLabel = side === 'left' ? t('dock.unfoldLeft', 'Show left panel') : t('dock.unfold', 'Show the panel');
+  const ariaLabel = side === 'left' ? t('dock.leftTitle', 'Left panel') : t('dock.title', 'Game panel');
   const key = shortcut('Mod+I');
+  const foldIcon = (isFolded) => (side === 'bottom' ? (isFolded ? 'chevUp' : 'chevDown') : side === 'left' ? 'panelLeft' : 'panelRight');
   const shown = sections.filter((s) => s && s.node);
   if (folded) {
     const open = (id) => {
       onFold(false);
+      onExpandSection?.(id);
       requestAnimationFrame(() => requestAnimationFrame(() => revealIn(dockRef.current, id)));
     };
     const marks = initials(who.map((p) => p.name || p.slot));
-    return html`<nav class=${`dock folded ${side}`} ref=${dockRef} aria-label=${t('dock.title', 'Game panel')}>
+    return html`<nav class=${`dock folded ${side} ${keep ? 'keep' : ''}`} ref=${dockRef} aria-label=${ariaLabel}>
       <button class="dock-btn dock-unfold" title=${`${openLabel} (${key})`} aria-label=${openLabel} aria-expanded="false" onClick=${() => onFold(false)}>
-        <${Icon} name=${side === 'bottom' ? 'chevUp' : 'panelRight'} size=${18} /></button>
+        <${Icon} name=${foldIcon(true)} size=${18} /></button>
       <span class="dock-sep" aria-hidden="true"></span>
       ${shown.map((s) => html`<button class=${`dock-btn ${s.dot ? `dot-${s.dot}` : ''}`} key=${s.id} title=${s.label} aria-label=${s.label} onClick=${() => open(s.id)}>
         <${Icon} name=${s.icon} size=${18} /></button>`)}
@@ -106,22 +208,54 @@ export function Dock({ side, folded, onFold, head, sections, who = [], dockRef, 
         ${marks[i]}</button>`)}
     </nav>`;
   }
-  const headEl = html`<div class="dock-head">${head}
-    <button class="btn icon ghost dock-fold" title=${`${foldLabel} (${key})`} aria-label=${foldLabel} aria-expanded="true" onClick=${() => onFold(true)}>
-      <${Icon} name=${side === 'bottom' ? 'chevDown' : 'panelRight'} size=${16} /></button></div>`;
-  const sec = (s, i) => html`<section class=${`dock-sec ${s.id}`} key=${s.id} data-dock=${s.id} aria-label=${s.label}>
+  const headEl = head
+    ? html`<div class="dock-head">${head}
+      <button class="btn icon ghost dock-fold" title=${`${foldLabel} (${key})`} aria-label=${foldLabel} aria-expanded="true" onClick=${() => onFold(true)}>
+        <${Icon} name=${foldIcon(false)} size=${16} /></button></div>`
+    : secondaryTitle
+      ? html`<div class="dock-head secondary"><span class="dock-sec-label px">${secondaryTitle}</span>
+        <button class="btn icon ghost dock-fold" title=${`${foldLabel} (${key})`} aria-label=${foldLabel} aria-expanded="true" onClick=${() => onFold(true)}>
+          <${Icon} name=${foldIcon(false)} size=${16} /></button></div>`
+      : null;
+  const sec = (s, i) => {
+    if (s.ownFold) {
+      return html`<section class=${`dock-sec dock-sec-${s.id} ${s.collapsed ? 'is-collapsed' : ''}`} key=${s.id} data-dock=${s.id} aria-label=${s.label}>
+        ${side === 'bottom' && i === 0 && headEl}
+        ${s.node}
+      </section>`;
+    }
+    const collapseTitle = s.collapsed
+      ? t('dock.expandPanel', 'Expand {name}', { name: s.label })
+      : t('dock.collapsePanel', 'Collapse {name}', { name: s.label });
+    const swapTitle = side === 'left' ? t('dock.moveRight', 'Move to right panel') : t('dock.moveLeft', 'Move to left panel');
+    return html`<section class=${`dock-sec dock-sec-${s.id} ${s.collapsed ? 'is-collapsed' : ''}`} key=${s.id} data-dock=${s.id} aria-label=${s.label}>
       ${side === 'bottom' && i === 0 && headEl}
-      ${s.node}
+      <div class="dock-sec-bar">
+        <${Icon} name=${s.icon} size=${13} />
+        <span class="bt-title px">${s.label}</span>
+        ${s.dot && html`<span class=${`dock-sec-dot dot-${s.dot}`} aria-hidden="true"></span>`}
+        ${s.collapsed && s.summary && html`<span class="dock-sec-sum ellipsis" title=${s.summary}>${s.summary}</span>`}
+        <span class="bt-ctls">
+          ${side !== 'bottom' && onMoveSide && html`<button type="button" class="btn ghost icon bt-ctl dock-sec-swap" title=${swapTitle} aria-label=${swapTitle}
+            onClick=${() => onMoveSide(s.id)}><${Icon} name=${side === 'left' ? 'panelRight' : 'panelLeft'} size=${14} /></button>`}
+          ${onToggleSection && html`<button type="button" class="btn ghost icon bt-ctl" title=${collapseTitle} aria-label=${collapseTitle} aria-expanded=${!s.collapsed}
+            onClick=${() => onToggleSection(s.id)}><${Icon} name=${s.collapsed ? 'chevDown' : 'chevUp'} size=${14} /></button>`}
+        </span>
+      </div>
+      ${!s.collapsed && s.node}
     </section>`;
+  };
   // wide (spare room next to a tall picture): the partners' games get a column of their own
-  if (wide && side === 'right') {
-    return html`<aside class="dock right wide" ref=${dockRef} aria-label=${t('dock.title', 'Game panel')}>
+  const hasPartners = shown.some((s) => s.id === 'partners');
+  const hasOthers = shown.some((s) => s.id !== 'partners');
+  if (wide && side === 'right' && hasPartners && hasOthers) {
+    return html`<aside class="dock right wide" ref=${dockRef} aria-label=${ariaLabel}>
       <div class="dock-col">${headEl}${shown.filter((s) => s.id !== 'partners').map(sec)}</div>
       <div class="dock-col side">${shown.filter((s) => s.id === 'partners').map(sec)}</div>
     </aside>`;
   }
-  return html`<aside class=${`dock ${side}`} ref=${dockRef} aria-label=${t('dock.title', 'Game panel')}>
-    ${side === 'right' && headEl}
+  return html`<aside class=${`dock ${side}`} ref=${dockRef} aria-label=${ariaLabel}>
+    ${side !== 'bottom' && headEl}
     ${shown.map(sec)}
   </aside>`;
 }
