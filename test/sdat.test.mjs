@@ -2,7 +2,7 @@
 // mixer plays it – on a small archive built here (a sine sample, PSG, a drum set, a key split, ADPCM).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nitroFiles, findSdat, songPack, decodeSwav, parseBank } from '../web/lib/sdat.mjs';
+import { nitroFiles, findSdat, songPack, decodeSwav, parseBank, crc32, sseqCrcMap } from '../web/lib/sdat.mjs';
 import { SseqPlayer, SdatSynth } from '../web/lib/sdat-synth.mjs';
 import { TurboMixer } from '../web/lib/turboaudio.mjs';
 
@@ -298,4 +298,41 @@ test('turbo mixer: "music" plays the synthesized song in fast-forward, game soun
   const other = run(0.4);
   assert.ok(other.subarray(-B).every((x) => Math.abs(x) < 1e-6), 'unknown song, nothing recorded: quiet, not the game’s skipping sound');
   assert.equal(m.playing().src, 'quiet');
+});
+
+test('crc32 & sseqCrcMap: standard IEEE CRC32, ignores FAT trailing padding, prefers lower player on duplicates', () => {
+  assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+
+  const dupSeq = TWO_NOTES; // 45 bytes (non-4-byte aligned)
+  const uniqueSeq = bytes([0xfe], le16(1), [0xe1], le16(90), [0x81, 0], [60, 127, 48], [0xff]);
+  const sdat = findSdat(romWith(sdatFile([dupSeq, dupSeq, uniqueSeq])));
+  // Simulate 4-byte FAT alignment padding (3 trailing zero bytes) while keeping SSEQ header size in bytes 8..11.
+  const f0 = sdat.files[sdat.seqs[0].file];
+  const raw0 = sdat.d.subarray(f0.off, f0.off + f0.size);
+  const f2 = sdat.files[sdat.seqs[2].file];
+  const raw2 = sdat.d.subarray(f2.off, f2.off + f2.size);
+  const padded = new Uint8Array(f0.size + 3);
+  padded.set(raw0, 0);
+  const exactCrc = crc32(raw0);
+  const combined = new Uint8Array(padded.length + raw2.length);
+  combined.set(padded, 0);
+  combined.set(raw2, padded.length);
+  const paddedSdat = {
+    d: combined,
+    files: [
+      { off: 0, size: padded.length },
+      { off: 0, size: f0.size },
+      { off: padded.length, size: raw2.length },
+    ],
+    seqs: [
+      { ...sdat.seqs[0], file: 0, player: 3 },
+      { ...sdat.seqs[1], file: 1, player: 1 },
+      { ...sdat.seqs[2], file: 2, player: 0 },
+    ],
+  };
+
+  const map = new Map(sseqCrcMap(paddedSdat));
+  assert.equal(map.get(exactCrc), 1, 'matches SSEQ header size regardless of FAT padding and picks lower player');
+  assert.equal(map.get(crc32(padded)), undefined, 'never hashes trailing FAT padding bytes');
+  assert.equal(map.get(crc32(raw2)), 2);
 });

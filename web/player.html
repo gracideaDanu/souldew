@@ -958,7 +958,7 @@
   };
   // "Plain" turbo audio: the core's sound goes straight to the volume, the mixer is out of the path and idle (paused) –
   // no recording, no loop search, nothing extra on the audio thread. The other modes run through the mixer.
-  const mixerMode = () => (audio.mode === 'plain' ? 'original' : audio.mode);
+  const mixerMode = () => (audio.mode === 'plain' || audio.mode === 'pitch' ? 'original' : audio.mode === 'music-sfx' ? 'music' : audio.mode);
   const mixerPaused = () => audio.paused || audio.mode === 'plain';
   function routeAudio() {
     const { al, node, vol } = audio;

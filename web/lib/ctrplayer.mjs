@@ -324,8 +324,9 @@ function ringWindow(r) {
 function tellAudio(m) {
   audio.node?.port.postMessage(m);
 }
+const effTurboMode = (m) => (m === 'music-sfx' ? 'music' : m);
 const audioInit = () => [
-  { type: 'mode', mode: st.turboAudio },
+  { type: 'mode', mode: effTurboMode(st.turboAudio) },
   { type: 'paused', paused: st.paused },
   ...(audio.key ? [{ type: 'song', key: audio.key }] : []),
   { type: 'speed', ratio: Math.min(st.speed, MAX_SOUND_RATIO) },
@@ -420,7 +421,7 @@ function startRomMusic(rate) {
       }
     },
   });
-  audio.rom.enabled = st.turboAudio === 'music';
+  audio.rom.enabled = effTurboMode(st.turboAudio) === 'music';
   audio.rom.pause(st.paused);
 }
 // browsers keep sound asleep until the first click / key in the frame
@@ -447,7 +448,7 @@ function onAudio(p) {
  * with the places new sounds began; the mixer plays each one at its normal speed over the track (lib/sfxplayer.mjs).
  */
 function updateSfx() {
-  const want = st.sfxCore && st.turboAudio === 'music' && !!audio.rom?.enabled && !!audio.rom?.hasTrack && !!audio.node;
+  const want = st.sfxCore && effTurboMode(st.turboAudio) === 'music' && !!audio.rom?.enabled && !!audio.rom?.hasTrack && !!audio.node;
   if (want === st.sfxWant) return;
   st.sfxWant = want;
   cmd(CMD.SFX, new Uint8Array([want ? 1 : 0, 0, 0, 0]));
@@ -458,7 +459,7 @@ function onSfx(p) {
   const flags = v.getUint32(0, true);
   const n = v.getUint32(4, true);
   if (8 + n * 4 > p.length) return;
-  if (!audio.node || st.paused || st.turboAudio !== 'music') return;
+  if (!audio.node || st.paused || effTurboMode(st.turboAudio) !== 'music') return;
   const onsets = [];
   for (let i = 0; i < n; i++) onsets.push(v.getUint32(8 + i * 4, true));
   const f = floats(p.subarray(8 + n * 4));
@@ -467,7 +468,7 @@ function onSfx(p) {
 }
 /** Fast-forward: the core's own sound (message 8) – only "Music continues" records it, the other modes never use it. */
 function onFfSound(p) {
-  if (!audio.node || st.paused || st.turboAudio !== 'music') return;
+  if (!audio.node || st.paused || effTurboMode(st.turboAudio) !== 'music') return;
   const f = floats(p);
   audio.node.port.postMessage({ type: 'ffsound', f }, [f.buffer]);
 }
@@ -1002,8 +1003,9 @@ window.__emu = {
   /** What plays while fast-forwarding: 'music' | 'mute' | 'original' | 'plain' (as the fast player). */
   setTurboAudio(mode) {
     st.turboAudio = mode;
-    tellAudio({ type: 'mode', mode });
-    if (audio.rom) audio.rom.enabled = mode === 'music';
+    const eff = effTurboMode(mode);
+    tellAudio({ type: 'mode', mode: eff });
+    if (audio.rom) audio.rom.enabled = eff === 'music';
     updateSfx();
   },
   /** The music the game plays now (location.mjs musicKey), when the live reader knows it: the turbo mixer follows it. */

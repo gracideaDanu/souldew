@@ -1605,12 +1605,15 @@ export class TurboMixer {
       while (i < n && inL[i] === 0 && inR[i] === 0) i++;
       if (i === n) inL = inR = null;
     }
-    if (this.turbo && this.mode === 'music' && !this.paused && !this.skip) this.judgeChop(inL, inR, n);
-    if (inL) this.record(inL, inR, n);
-    else {
-      this.zrun = 0; // a block without any sound: whatever zeros came before belong to the hole
-      this.zhole = true;
-      this.gap(n);
+    const dsSfxActive = this.dsSfx && this.turbo && this.mode === 'music' && this.syn.t > 0;
+    if (!dsSfxActive) {
+      if (this.turbo && this.mode === 'music' && !this.paused && !this.skip) this.judgeChop(inL, inR, n);
+      if (inL) this.record(inL, inR, n);
+      else {
+        this.zrun = 0; // a block without any sound: whatever zeros came before belong to the hole
+        this.zhole = true;
+        this.gap(n);
+      }
     }
     this.work(n);
     this.clock += n;
@@ -1667,8 +1670,8 @@ export class TurboMixer {
     this.synth.render(outL, outR, n, outR === outL ? level / 2 : level); // (mono out: both sides land in one)
     if (inL && this.dsSfx && this.turbo && this.mode === 'music' && level > 0) {
       for (let i = 0; i < n; i++) {
-        outL[i] += inL[i] * level;
-        if (outR !== outL) outR[i] += inR[i] * level;
+        outL[i] = Math.max(-1, Math.min(1, outL[i] + inL[i] * level));
+        if (outR !== outL) outR[i] = Math.max(-1, Math.min(1, outR[i] + inR[i] * level));
       }
     }
   }

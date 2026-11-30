@@ -1376,6 +1376,7 @@
   "play.turboAudioHint": "Was du beim Vorspulen hörst. „Musik läuft weiter“ behält Tempo und Tonhöhe der Musik bei – Soundeffekte bleiben stumm. Wo souldew noch keine eigene Musik hat (ein Lied, das noch nicht in normalem Tempo lief), hörst du das beschleunigte Original. „Beschleunigtes Original“ spielt den Ton des Spiels selbst, schneller und höher.",
   "play.turboAudioPitch": "Normale Tonhöhe + Effekte",
   "play.turboAudioMusic": "Musik läuft weiter",
+  "play.turboAudioMusicSfx": "1× Musik + schnelle Effekte (DS)",
   "play.turboAudioMute": "Stumm",
   "play.turboAudioOriginal": "Beschleunigtes Original",
   "play.turboAudioPlain": "Unbearbeitet (keine Extra-Verarbeitung)",

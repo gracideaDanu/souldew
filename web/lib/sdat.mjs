@@ -16,6 +16,23 @@ const u32 = (d, o) => (d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | (d[o + 3] << 
 const s16 = (d, o) => (u16(d, o) << 16) >> 16;
 const tag = (d, o) => String.fromCharCode(d[o], d[o + 1], d[o + 2], d[o + 3]);
 
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+/** Standard IEEE 802.3 CRC32 (unsigned 32-bit), matching SouldewAudio::Crc32 in melonDS. */
+export function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
 /** Every file of a DS ROM's NitroFS: [{ path, start, end }]. Empty for anything that isn't one. */
 export function nitroFiles(rom) {
   const d = rom instanceof Uint8Array ? rom : new Uint8Array(rom);
@@ -258,4 +275,25 @@ export function songPack(sdat, id, cache = new Map()) {
     return out.wave >= 0 ? out : null;
   }).filter(Boolean));
   return { id, vol: info.vol, seq: seq.slice(), programs, waves };
+}
+
+/**
+ * Fingerprints every valid SSEQ in `sdat` as `[crc32, seqId]` pairs (using the SSEQ header length rather than FAT
+ * 4-byte padding, and preferring lower `player` indices when identical bytes are shared).
+ */
+export function sseqCrcMap(sdat) {
+  if (!sdat?.seqs) return [];
+  const byCrc = new Map();
+  for (let id = 0; id < sdat.seqs.length; id++) {
+    const info = sdat.seqs[id];
+    if (!info) continue;
+    const raw = fileOf(sdat, info.file);
+    if (!raw || raw.length < 0x20 || tag(raw, 0) !== 'SSEQ') continue;
+    const sz = u32(raw, 8);
+    const len = sz >= 0x20 && sz <= raw.length ? sz : raw.length;
+    const c = crc32(raw.subarray(0, len));
+    const prev = byCrc.get(c);
+    if (!prev || info.player < prev.player) byCrc.set(c, { id, player: info.player });
+  }
+  return [...byCrc.entries()].map(([c, v]) => [c, v.id]);
 }

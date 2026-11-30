@@ -6,7 +6,7 @@ import { Item, Group, Check, Elsewhere } from './parts.mjs';
 import { LaunchSetting } from './launch.mjs';
 
 /** Turbo audio: kept in this browser profile (the game's sound menu and Settings show the same value). */
-export const TURBO_AUDIO = ['pitch', 'music', 'mute', 'original', 'plain'];
+export const TURBO_AUDIO = ['music-sfx', 'pitch', 'music', 'mute', 'original', 'plain'];
 const TURBO_AUDIO_KEY = 'sl-turbo-audio';
 /** Fired on window when either place changes it – a game running in the corner switches at once. */
 export const TURBO_AUDIO_EVENT = 'sl-turbo-audio';
@@ -40,6 +40,7 @@ function TurboAudioSetting() {
   return html`<div class="stack-s">
     <div class="grid-2"><label class="field"><span>${t('play.turboAudio', 'Turbo audio')}</span>
       <select value=${mode} onChange=${(e) => { setMode(e.target.value); writeTurboAudio(e.target.value); }}>
+        <option value="music-sfx">${t('play.turboAudioMusicSfx', '1× music + sped-up SFX (DS)')}</option>
         <option value="pitch">${t('play.turboAudioPitch', 'Normal pitch + SFX')}</option>
         <option value="music">${t('play.turboAudioMusic', 'Music continues')}</option>
         <option value="mute">${t('play.turboAudioMute', 'Mute')}</option>
