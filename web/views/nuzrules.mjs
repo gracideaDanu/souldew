@@ -397,14 +397,24 @@ export function GiftRule({ value: r, onChange, disabled = false }) {
 }
 
 /**
- * The automatic switches: new catches entered by where they were caught, and (a SoulLink) a linked Pokémon that faints
- * live killing its pair or group. value: the rules; onChange(patch).
+ * Catch Guard: warns in wild battles on already-used areas and offers an undo/ignore confirmation if caught anyway.
+ */
+export function CatchGuardRule({ value, onChange, disabled = false }) {
+  return html`<${RuleCheck} checked=${!!value} onChange=${(v) => !disabled && onChange(v)} disabled=${disabled}
+    label=${t('rules.blockUsedCatches', 'Block catches on already-used areas')}
+    hint=${t('rules.blockUsedCatchesHint', 'Warns in wild battles on spent areas and lets you undo a catch back to the start of the battle. Shiny clause and free statics are never blocked.')} />`;
+}
+
+/**
+ * The automatic switches: new catches entered by where they were caught, Catch Guard, and (a SoulLink) a linked
+ * Pokémon that faints live killing its pair or group. value: the rules; onChange(patch).
  */
 export function SoulLinkAuto({ value: r, onChange, players: n = 2, solo = false, disabled = false }) {
   const set = (patch) => !disabled && onChange(patch);
   return html`<div class="stack-s">
     <${RuleCheck} checked=${r.autoAssign} onChange=${(v) => set({ autoAssign: v })} disabled=${disabled} label=${t('rules.autoAssign', 'Enter new catches automatically')}
       hint=${t('rules.autoAssignHint', 'Based on where they were caught. Unclear cases land in the inbox.')} />
+    <${CatchGuardRule} value=${!!r.blockUsedCatches} onChange=${(v) => set({ blockUsedCatches: v })} disabled=${disabled} />
     ${!solo && html`<${RuleCheck} checked=${r.autoDeath} onChange=${(v) => set({ autoDeath: v })} disabled=${disabled}
       label=${n > 2 ? t('rules.autoDeathGroup', 'A linked Pokémon that faints (live) kills its whole group automatically') : t('rules.autoDeath', 'A linked Pokémon that faints (live) kills the pair automatically')} />`}
   </div>`;
@@ -444,6 +454,7 @@ export function RulesSummary({ rules: r, players: n = 2 }) {
     [t('lives.title', 'Lives'), lives],
     [t('rules.sumTypeHelp', 'Type matchup help'), on(r.typeHelp !== false)],
     [t('rules.sumBalls', 'Nothing counts before the first Poké Balls'), on(!!r.startAtBalls)],
+    [t('rules.sumBlockUsedCatches', 'Block catches on used areas'), on(!!r.blockUsedCatches)],
   ];
   return html`<dl class="rule-summary">${rows.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>`;
 }

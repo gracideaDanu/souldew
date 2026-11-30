@@ -13,6 +13,7 @@ import { moneyText } from '/shared/linkbattle.mjs';
 import { livesLeft, livesOf, deathsIn, poolOf } from '/shared/lives.mjs';
 import { hostSlotOf, canEditRules, SOULLINK_RULE_KEYS } from '/shared/hostrules.mjs';
 import { cleanSummary } from '/shared/monstats.mjs';
+import { isLegendary } from '/shared/legendaries.mjs';
 
 export { ALL_SLOTS, slotsOf, runMode, isNuzlocke, isTogether, othersOf, runSection, DEFAULT_RULES, RULE_PRESETS, NUZLOCKE_RULES, hostSlotOf, canEditRules };
 // Runs from before 1–4 players were always a pair – the default where no slots/manifest are passed.
@@ -643,6 +644,7 @@ const switchLabels = (n) => ({
   shinyClause: msg('rules.shiny', 'Shiny clause: shinies may always be caught and stay unlinked'),
   levelCaps: msg('rules.caps', 'Check level caps'),
   autoAssign: msg('rules.autoAssign', 'Enter new catches automatically'),
+  blockUsedCatches: msg('rules.blockUsedCatches', 'Block catches on already-used areas'),
   autoDeath: n > 2 ? msg('rules.autoDeathGroup', 'A linked Pokémon that faints (live) kills its whole group automatically')
     : msg('rules.autoDeath', 'A linked Pokémon that faints (live) kills the pair automatically'),
   startAtBalls: msg('rules.balls', 'Nothing counts before your first Poké Balls'),
@@ -1198,6 +1200,30 @@ export function wildBattleVerdict(doc, manifest, rd, slot, foe, { here = null, b
   return { ok: true, kind: area ? 'firstHere' : 'first', area, place };
 }
 
+/**
+ * Catch Guard check on `applySnapshot().inbox`: returns the first newly caught Pokémon in an already-used area when
+ * `blockUsedCatches` is enabled, or null. Shinies under shiny clause, pre-Balls catches, solo free statics, non-fresh
+ * save/PC reads, and dismissed keys are never blocked.
+ */
+export function blockedCatchFromInbox(doc, manifest, rd, slot, inbox, { freshKeys = null, dismissedKeys = null } = {}) {
+  if (!doc || !manifest || !slot || !Array.isArray(inbox) || !inbox.length || isTogether(manifest) || doc.get('run:status', null)) return null;
+  const r = rules(doc, manifest);
+  if (!r.blockUsedCatches || beforeBalls(doc, manifest, slot)) return null;
+  const solo = isNuzlocke(manifest);
+  for (const it of inbox) {
+    if (!it || it.reason !== 'occupied' || !it.guess || !it.mon?.key) continue;
+    if (freshKeys && !freshKeys.has(it.mon.key)) continue;
+    if (dismissedKeys?.has(it.mon.key)) continue;
+    if (it.mon.shiny && r.shinyClause) continue;
+    if (solo && r.statics === 'free' && isLegendary(it.mon.species)) continue;
+    const enc = encounter(doc, it.guess, slot);
+    const storedName = areaName(doc, manifest, it.guess);
+    const place = (storedName && storedName !== it.guess ? storedName : '') || it.where || storedName;
+    return { mon: it.mon, area: it.guess, place, existing: enc || null };
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Snapshots (live RAM or save file) → document
 
@@ -1641,7 +1667,9 @@ export function applySnapshot(doc, manifest, gen, slot, snap, { auto = true, rd 
       feedMsg(doc, manifest, { type: 'catch', slot, area: guess, species: m.species, msg: msg('feed.caughtAfterAll', '{area}: {name} was caught after all', { area: { area: guess }, name: { species: m.species } }) });
       continue;
     }
-    const occupied = guess ? has(guess) : null;
+    const st = !solo && guess && guess !== 'starter' && r.blockUsedCatches ? pairState(doc, guess, manifest).state : null;
+    const pairSpent = st === 'dead' || (st === 'failed' && r.failKillsPair !== false);
+    const occupied = guess ? (has(guess) || pairSpent) : null;
     // Shiny clause off → a shiny is an ordinary encounter.
     const shinyHold = !!m.shiny && r.shinyClause;
     // Dupes clause: a caught dupe isn't the area's encounter – don't let it take the slot.

@@ -13,6 +13,7 @@ export const DEFAULT_RULES = {
   levelCaps: true,
   failKillsPair: true,
   autoAssign: true,
+  blockUsedCatches: false,
   autoDeath: true,
   sounds: true,
   cheats: false, // the play screen's cheats (items into the bag, money) – off until the run allows them; every use goes to the log
@@ -110,7 +111,7 @@ export const RULE_PRESETS = {
   classic: CLASSIC,
   hardcore: { ...CLASSIC, levelCaps: 'strict', noBattleItems: true, setMode: true },
 };
-export const NUZLOCKE_RULES = { ...CLASSIC, autoAssign: true, sounds: true };
+export const NUZLOCKE_RULES = { ...CLASSIC, autoAssign: true, blockUsedCatches: false, sounds: true };
 
 // "Play together" (mode 'together', shared/playtogether.mjs): the players' own games, no challenge. The host decides
 // only what the players can do together (TOGETHER_RULE_KEYS); everything a challenge counts is off for good
@@ -119,7 +120,7 @@ export const NUZLOCKE_RULES = { ...CLASSIC, autoAssign: true, sounds: true };
 export const TOGETHER_RULE_KEYS = ['linkTrades', 'linkBattles', 'linkWagers', 'linkWagerCap', 'raids', 'itemGifts', 'cheats', 'cheatSet', 'typeHelp'];
 export const TOGETHER_FIXED = {
   typeClause: 'off', dupes: 'off', missedDupes: false, shinyClause: false, gifts: 'free', giftsCount: false, levelCaps: false,
-  failKillsPair: false, autoAssign: false, autoDeath: false, lives: 0, livesPool: 'shared', startAtBalls: false,
+  failKillsPair: false, autoAssign: false, blockUsedCatches: false, autoDeath: false, lives: 0, livesPool: 'shared', startAtBalls: false,
   // a link battle or a raid is just for fun: nothing that goes down there "dies" – nothing ever does in this mode
   linkBattleDeaths: false, raidDeaths: false,
   // the save is the player's own library save (shared/playtogether.mjs › save model): importing one is done in the

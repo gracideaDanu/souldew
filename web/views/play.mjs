@@ -8,7 +8,7 @@ import { t, ago } from '../lib/i18n.mjs';
 import { api } from '../lib/api.mjs';
 import { serverErrorText } from '../lib/errors.mjs';
 import { gameById, gameTitle, speciesName, hackById, itemName, moveName } from '../lib/data.mjs';
-import { players as getPlayers, live, othersOf, runMode, runSection, runStateId, isTogether, missedQuestion, openAreas, markMissed, locationChoices, areaForCatch, genOfRun, profileOf, rules as getRules, logCheat, logWagerPaid, slotsOf, levelCap, pairState, areaName, dupeOf, areaForPlace, encounter, beforeBalls } from '../lib/run.mjs';
+import { players as getPlayers, live, othersOf, runMode, runSection, runStateId, isTogether, missedQuestion, openAreas, markMissed, locationChoices, areaForCatch, genOfRun, profileOf, rules as getRules, logCheat, logWagerPaid, slotsOf, levelCap, pairState, areaName, dupeOf, areaForPlace, encounter, beforeBalls, wildBattleVerdict, blockedCatchFromInbox, WILD_CATCH_WINDOW } from '../lib/run.mjs';
 import { findEntry, readLiveParty, readLiveBattle, playerBattle, withBattleHp, confirmFaints, inBattleFlag, LiveTables, expandedEntry } from '/shared/live/parse.mjs';
 import { applyCheat, cheatsFor, cheatBlock, cheatAllowed, bagLayoutKey, CHEATS, readBalls, locateCtrBag } from '/shared/live/cheats.mjs';
 import { CheatMenu, cheatConfirmText, cheatDoneText, cheatFailText } from './cheatmenu.mjs';
@@ -19,7 +19,7 @@ import { PlayHome } from './playhome.mjs';
 import { PartyGrid } from './party.mjs';
 import { PartnerScreens, PartnerTiles, usePartnerLayout, useScreenShare } from './partnerscreen.mjs';
 import { StatePanel, SaveAge, useSaveGuard, describeState, stateInfo, slotName, SHOT, MANUAL_SLOTS, AUTO_SLOT, otherCoreText } from './savestates.mjs';
-import { RunStrip, LinkedPairs, GroupTrack, BattlePanel, RulesDrawer, useBattlePanelPrefs } from './session-info.mjs';
+import { RunStrip, LinkedPairs, GroupTrack, BattlePanel, RulesDrawer, useBattlePanelPrefs, isLegendary } from './session-info.mjs';
 import { LocationSign, readHere, nextHere, areaOfHere, musicInfo, loadRomLocations, romSpeciesNow, romDataReady, romWramNow, romMaps3Now, romOwnNow, romDataNow, resetRomData } from './location.mjs';
 import { FeatureCheck, romFeatures } from '/shared/live/features.mjs';
 import { gymCapsFamily } from '/shared/routes.mjs';
@@ -445,18 +445,43 @@ export function GameSession({ session, mode }) {
   // Missed encounters (solo Nuzlocke and SoulLink): every Pokémon key seen this session (a catch is a new key), the
   // battles that ended without one (web/lib/missed.mjs) and the questions about them waiting for an answer.
   const [questions, setQuestions] = useState([]); // MissedTracker records + their area – the first open one is asked
+  const [catchGuard, setCatchGuard] = useState(null);
+  const catchGuardRef = useRef(null);
+  catchGuardRef.current = catchGuard;
+  const guardStateRef = useRef(null); // in-memory checkpoint before a blocked wild battle: { seq, area, place, bytes, at, endedAt }
+  const guardCtxRef = useRef(null);
+  guardCtxRef.current = { doc, manifest, runData, me };
+  const boxBaselineRef = useRef(false);
+  const freshKeysRef = useRef(new Map());
+  const dismissedGuardRef = useRef(new Set());
   const monKeys = useRef(null);
   const missedTr = useRef(null);
   if (!missedTr.current) missedTr.current = new MissedTracker();
   const liveRead = useRef({ boxes: false, party: 0 }); // does the live read see the PC; party size (a full one sends a catch there)
-  const noteMons = (mons) => {
-    const known = mons.filter((m) => m?.key);
-    if (!monKeys.current) { monKeys.current = new Set(known.map((m) => m.key)); return false; } // the team we started with
+  const noteMons = (partyMons, boxMons = [], hasBoxes = false) => {
+    const knownParty = (partyMons || []).filter((m) => m?.key);
+    const knownBoxes = (boxMons || []).filter((m) => m?.key);
+    if (!monKeys.current) {
+      monKeys.current = new Set([...knownParty, ...knownBoxes].map((m) => m.key));
+      boxBaselineRef.current = !!hasBoxes;
+      return false; // the team we started with
+    }
+    if (!boxBaselineRef.current && hasBoxes) {
+      // Seed pre-existing PC Pokémon on the first box scan so they don't look like new catches.
+      for (const m of knownBoxes) monKeys.current.add(m.key);
+      boxBaselineRef.current = true;
+    }
+    const candidates = boxBaselineRef.current ? [...knownParty, ...knownBoxes] : knownParty;
     let joined = false;
-    for (const m of known) {
+    const now = Date.now();
+    for (const m of candidates) {
       if (monKeys.current.has(m.key)) continue;
       monKeys.current.add(m.key);
-      if (!m.isEgg) { missedTr.current.newMon(Date.now(), m.species || null); joined = true; } // (an egg is never a catch)
+      if (!m.isEgg) {
+        missedTr.current.newMon(now, m.species || null);
+        freshKeysRef.current.set(m.key, now);
+        joined = true;
+      } // (an egg is never a catch)
     }
     return joined;
   };
@@ -820,7 +845,7 @@ export function GameSession({ session, mode }) {
     };
     // typing in a field, or answering the prompt over the screen (missed encounter) by keyboard: not the game's keys; a
     // dialog (unsaved-progress, death alert …) or the rules drawer is open: its keys, not the game's
-    const notGame = (target) => !!target?.closest?.('input,textarea,select,dialog,.rules-drawer,.screen-confirm') || !!rulesRef.current || !!document.querySelector('dialog[open]');
+    const notGame = (target) => !!target?.closest?.('input,textarea,select,dialog,.rules-drawer,.screen-confirm') || !!rulesRef.current || !!catchGuardRef.current || !!document.querySelector('dialog[open]');
     const down = (e) => {
       if (notGame(e.target)) return;
       if (onKey({ key: e.key, code: e.code, keyCode: e.keyCode, shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey, down: true, repeat: e.repeat }, false)) e.preventDefault();
@@ -1125,6 +1150,13 @@ export function GameSession({ session, mode }) {
       const teamGuard = new TeamGuard();
       let lastTeam = null; // the team the guard let through last
       let lastBalls = 0; // when the bag was last looked at for Poké Balls
+      let inWildBattle = false;
+      let guardSeq = 0;
+      guardStateRef.current = null;
+      boxBaselineRef.current = false;
+      freshKeysRef.current.clear();
+      dismissedGuardRef.current.clear();
+      setCatchGuard(null);
       setFeatures(null);
       const tick = () => {
         if (stopped) return;
@@ -1247,8 +1279,42 @@ export function GameSession({ session, mode }) {
               if (ended) wildEndRef.current?.(ended);
               setDemo(!!seen && !fight);
               inBattle = !!seen;
-              const joined = noteMons([...res.party, ...(res.boxes || []), ...(res.box || [])]);
+              const joined = noteMons(res.party, [...(res.boxes || []), ...(res.box || [])], Array.isArray(res.boxes) || Array.isArray(res.box));
               if (joined && isDs) emu()?.setDsPrompt?.('catch'); // DS games ask for a nickname on the touch screen after the catch
+              const ctx = guardCtxRef.current;
+              const now = Date.now();
+              const guardOn = isRun && !!ctx?.doc && !!ctx.manifest && !!ctx.me && !isTogether(ctx.manifest) && !ctx.doc.get('run:status', null) && !!getRules(ctx.doc, ctx.manifest).blockUsedCatches;
+              if (fight?.kind === 'wild' && fight.enemy?.species) {
+                if (!inWildBattle) {
+                  inWildBattle = true;
+                  guardSeq++;
+                }
+                const verdict = guardOn ? wildBattleVerdict(ctx.doc, ctx.manifest, ctx.runData, ctx.me, fight.enemy, { here: hereNow, legendary: isLegendary(fight.enemy.species) }) : null;
+                if (verdict?.kind === 'areaSpent') {
+                  if (guardStateRef.current?.seq !== guardSeq) {
+                    const mySeq = guardSeq;
+                    guardStateRef.current = { seq: mySeq, area: verdict.area, place: verdict.place, bytes: null, at: now, endedAt: null };
+                    Promise.resolve(e.getState?.()).then((bytes) => {
+                      if (!stopped && bytes?.length && guardStateRef.current?.seq === mySeq) {
+                        guardStateRef.current = { ...guardStateRef.current, bytes };
+                      }
+                    }).catch(() => {});
+                  }
+                } else if (guardStateRef.current && guardStateRef.current.seq !== guardSeq) {
+                  guardStateRef.current = null;
+                }
+              } else if (inWildBattle) {
+                inWildBattle = false;
+                if (guardStateRef.current && !guardStateRef.current.endedAt) {
+                  guardStateRef.current = { ...guardStateRef.current, endedAt: now };
+                }
+              }
+              for (const [k, at] of freshKeysRef.current) {
+                if (now - at > WILD_CATCH_WINDOW && catchGuardRef.current?.mon?.key !== k) freshKeysRef.current.delete(k);
+              }
+              if (guardStateRef.current?.endedAt && now - guardStateRef.current.endedAt > WILD_CATCH_WINDOW && !catchGuardRef.current) {
+                guardStateRef.current = null;
+              }
               liveRead.current = { boxes: Array.isArray(res.boxes) || Array.isArray(res.box), party: res.party.length }; // (Gen 1: the box chosen in the PC – where a catch with a full team goes)
               setLiveState({ status: 'live', entry: entry.name });
               if (Number.isInteger(entry.gen)) setLiveGen((g) => (g === entry.gen ? g : entry.gen));
@@ -1277,7 +1343,28 @@ export function GameSession({ session, mode }) {
               // (a game still in a link room after its session ended – it says so itself: nothing of it is the run's)
               const g0 = isRun && !target.link ? gameOfEntry(ent) : null;
               const linkedGame = !!g0 && gameLinked(g0, e.read, { inBattle: !!seen });
-              if (isRun) snapRef.current?.({ source: 'live', party, boxes: res.boxes || null, ...(res.box ? { box: res.box } : {}), game: entry.id, here: hereNow, ...(res.badges !== undefined ? { badges: res.badges } : {}), ...(romCaps !== undefined ? { romCaps } : {}), ...(linkedGame ? { linkedGame: true } : {}) }, { battle: fight, held: shown.held });
+              const snapRes = isRun ? snapRef.current?.({ source: 'live', party, boxes: res.boxes || null, ...(res.box ? { box: res.box } : {}), game: entry.id, here: hereNow, ...(res.badges !== undefined ? { badges: res.badges } : {}), ...(romCaps !== undefined ? { romCaps } : {}), ...(linkedGame ? { linkedGame: true } : {}) }, { battle: fight, held: shown.held }) : null;
+              if (snapRes?.inbox?.length && !catchGuardRef.current && ctx?.doc && ctx.manifest && ctx.me) {
+                const hit = blockedCatchFromInbox(ctx.doc, ctx.manifest, ctx.runData, ctx.me, snapRes.inbox, {
+                  freshKeys: freshKeysRef.current,
+                  dismissedKeys: dismissedGuardRef.current,
+                });
+                if (hit) {
+                  const cp = guardStateRef.current;
+                  const validBytes = cp?.bytes && (!cp.endedAt || Date.now() - cp.endedAt < WILD_CATCH_WINDOW) && (!cp.area || cp.area === hit.area) ? cp.bytes : null;
+                  const wasPaused = !!e.paused?.();
+                  if (!wasPaused) {
+                    e.pause?.();
+                    setPaused(true);
+                  }
+                  setCatchGuard({
+                    ...hit,
+                    monLabel: hit.mon.nickname || speciesName(hit.mon.species),
+                    stateBytes: validBytes,
+                    wasPaused,
+                  });
+                }
+              }
               const g = pay && gameNow();
               if (g) {
                 if (ent.gen === 3 && world3?.from !== ent) world3 = { from: ent, t: worldTable(ent) };
@@ -1311,6 +1398,9 @@ export function GameSession({ session, mode }) {
     })();
     return () => {
       stopped = true;
+      guardStateRef.current = null;
+      freshKeysRef.current.clear();
+      setCatchGuard(null);
       offLast?.();
       if (payRef.current) payRef.current = null;
       if (wagerRef?.current) wagerRef.current.money = null;
@@ -1382,7 +1472,7 @@ export function GameSession({ session, mode }) {
     }, 1000);
     return () => clearInterval(id);
   }, [isRun]);
-  const asked = !battle && mode === 'full' && !pendingLoad && !confirmReset && doc && manifest
+  const asked = !battle && mode === 'full' && !pendingLoad && !confirmReset && !catchGuard && doc && manifest
     ? openQuestions(questions, { caughtAt: (q) => missedTr.current.caughtAt(q), stillOpen: (q) => askRef.current(q), areaOf: (q) => areaRef.current(q) })[0] || null
     : null;
 
@@ -1673,7 +1763,7 @@ export function GameSession({ session, mode }) {
   const [giftFor, setGiftFor] = useState(null);
   const [watchFor, setWatchFor] = useState(null);
   const partnersShownRef = useRef(false);
-  padRef.current = { phase, overlay: !!(rulesOpen || statesOpen || soundOpen || cheatOpen || layoutOpen || ctrFail || confirmReset || pendingLoad || confirmCheat || asked || giftFor || watchFor) };
+  padRef.current = { phase, overlay: !!(rulesOpen || statesOpen || soundOpen || cheatOpen || layoutOpen || ctrFail || confirmReset || pendingLoad || confirmCheat || catchGuard || asked || giftFor || watchFor) };
   useEffect(() => claimPad(() => ({
     mode: modeRef.current,
     playing: padRef.current.phase !== 'error',
@@ -1857,6 +1947,55 @@ export function GameSession({ session, mode }) {
     focusGame();
   };
 
+  const undoBlockedCatch = () => {
+    const g = catchGuardRef.current;
+    const e = emu();
+    if (!g || !g.stateBytes || !e?.ready) return;
+    freshKeysRef.current.delete(g.mon.key);
+    setCatchGuard(null);
+    Promise.resolve(e.loadState(g.stateBytes)).catch(() => false).then((ok) => {
+      if (ok === false) {
+        if (!g.wasPaused) {
+          emu()?.resume?.();
+          setPaused(false);
+        }
+        flash(t('play.catchGuardUndoFailed', 'Couldn’t undo the catch – please release or box it manually.'), 3000);
+        focusGame();
+        return;
+      }
+      monKeys.current?.delete(g.mon.key);
+      if (guardStateRef.current) guardStateRef.current = { ...guardStateRef.current, endedAt: null, at: Date.now() };
+      payRef.current?.restarted();
+      revealNow();
+      if (!g.wasPaused) {
+        emu()?.resume?.();
+        setPaused(false);
+      }
+      flash(t('play.catchGuardUndone', 'Catch undone – back to the start of the battle'), 2500);
+      focusGame();
+    });
+  };
+  const keepBlockedCatch = () => {
+    const g = catchGuardRef.current;
+    if (!g) return;
+    dismissedGuardRef.current.add(g.mon.key);
+    if (doc && me) {
+      doc.set(`ign:${me}:${g.mon.key}`, {
+        species: g.mon.species,
+        nickname: g.mon.nickname || null,
+        level: g.mon.level || null,
+        shiny: !!g.mon.shiny,
+        at: Date.now(),
+      });
+    }
+    setCatchGuard(null);
+    if (!g.wasPaused) {
+      emu()?.resume?.();
+      setPaused(false);
+    }
+    focusGame();
+  };
+
   const gameGen = liveGen || GEN[target.system] || null;
   const full = mode === 'full';
   const slots = isRun && manifest ? slotsOf(manifest) : [];
@@ -1886,11 +2025,20 @@ export function GameSession({ session, mode }) {
     const top = Math.max(0, ...myParty.filter((m) => m && !m.isEgg).map((m) => m.level || 0));
     return cap && top ? { cap, boss, top, state: top > cap ? 'over' : top >= cap ? 'at' : top >= cap - 2 ? 'near' : 'ok' } : null;
   })();
+  const catchBlocked = isRun && mode === 'full' && !!doc && !!manifest && !!me && !isTogether(manifest) && !doc.get('run:status', null)
+    && !!getRules(doc, manifest).blockUsedCatches && battle?.kind === 'wild' && battle.enemy?.species
+    ? wildBattleVerdict(doc, manifest, runData, me, battle.enemy, { here, legendary: isLegendary(battle.enemy.species) })
+    : null;
+  const showGuardBanner = catchBlocked?.kind === 'areaSpent' && !catchGuard && !pendingLoad && !confirmReset && !confirmCheat;
   const screenEl = html`<div class="session-screen" onClick=${focusGame}>
           <div class="console-screen" style=${`--arn:${arn}`}>
             <iframe ref=${frame} src=${src} title=${t('play.screenTitle', 'Game screen')} allow="autoplay; fullscreen; gamepad"
               class=${screenShown ? (overlaid.current ? 'ci-under' : 'ci-shown') : 'ci-wait'} onLoad=${focusGame}></iframe>
             ${osd && html`<div class="osd">${osd}</div>`}
+            ${showGuardBanner && html`<div class="screen-guard" role="status" aria-live="polite">
+              ${catchBlocked.place ? t('play.catchGuardBanner', '{area} already used – catching blocked', { area: catchBlocked.place })
+                : t('play.catchGuardBannerGeneric', 'Area already used – catching blocked')}
+            </div>`}
             ${pendingLoad && html`<div class="screen-confirm" role="alertdialog" aria-live="assertive">
               <span class="grow">${pendingLoad.slot <= 4 ? (hotRef.current[`load${pendingLoad.slot}`]?.length
                 ? t('play.loadConfirmKey', 'Load state {n}? Progress since then is lost. Press {key} again or click Load.', { n: pendingLoad.slot, key: comboLabel(hotRef.current[`load${pendingLoad.slot}`][0]) })
@@ -1900,12 +2048,21 @@ export function GameSession({ session, mode }) {
               <button class="btn small ghost" data-pad-back onClick=${() => { actions.cancelLoad(); focusGame(); }}>${t('common.cancel', 'Cancel')}</button>
             </div>`}
             ${asked && html`<${MissedPrompt} key=${asked.id} missed=${asked.foe} here=${asked.here} onDone=${(no) => { setQuestions((qs) => (no ? dropQuestion(qs, asked, { areaOf: (q) => areaRef.current(q) }) : qs.filter((q) => q !== asked))); focusGame(); }} />`}
+            ${catchGuard && html`<div class="screen-confirm guard" role="alertdialog" aria-live="assertive" onClick=${(e) => e.stopPropagation()}>
+              <span class="grow">${catchGuard.existing?.species
+                ? t('play.catchGuardTextCaught', '{mon} was caught in {area}, which is already used ({existing}).', { mon: catchGuard.monLabel, area: catchGuard.place, existing: speciesName(catchGuard.existing.species) })
+                : catchGuard.existing?.outcome === 'missed'
+                  ? t('play.catchGuardTextMissed', '{mon} was caught in {area}, where your encounter was already missed.', { mon: catchGuard.monLabel, area: catchGuard.place })
+                  : t('play.catchGuardTextSpent', '{mon} was caught in {area}, which is already spent.', { mon: catchGuard.monLabel, area: catchGuard.place })}</span>
+              ${catchGuard.stateBytes && html`<button class="btn small primary" onClick=${undoBlockedCatch}>${t('play.catchGuardUndo', 'Undo catch')}</button>`}
+              <button class="btn small ghost" data-pad-back onClick=${keepBlockedCatch}>${t('play.catchGuardKeep', 'Keep anyway (ignore)')}</button>
+            </div>`}
             ${confirmReset && html`<div class="screen-confirm" role="alertdialog" aria-live="assertive">
               <span class="grow">${t('play.resetConfirm', 'Reset the game? Unsaved progress is lost.')}</span>
               <button class="btn small primary" onClick=${() => { setConfirmReset(false); emu()?.restart(); revealNow(); payRef.current?.restarted(); focusGame(); }}>${t('play.resetYes', 'Reset')}</button>
               <button class="btn small ghost" data-pad-back onClick=${() => { setConfirmReset(false); focusGame(); }}>${t('common.cancel', 'Cancel')}</button>
             </div>`}
-            ${confirmCheat && !confirmReset && !pendingLoad && html`<div class="screen-confirm" role="alertdialog" aria-live="assertive">
+            ${confirmCheat && !confirmReset && !pendingLoad && !catchGuard && html`<div class="screen-confirm" role="alertdialog" aria-live="assertive">
               <span class="grow">${cheatConfirmText(confirmCheat)} ${isRun && !solo ? t('cheat.confirmRun', 'Everyone in the run sees it in the log.') : isRun ? t('cheat.confirmSolo', 'It goes into the run’s log.') : ''}</span>
               <button class="btn small primary" onClick=${doCheat}>${t('cheat.add', 'Add')}</button>
               <button class="btn small ghost" data-pad-back onClick=${() => { setConfirmCheat(null); focusGame(); }}>${t('common.cancel', 'Cancel')}</button>
