@@ -61,24 +61,25 @@ test('"What hits …" (the opponent\'s moves) folds in – folded by default, re
   assert.match(panel, /hideFoeMoves && typeof mu\.takesBy === 'number' \? t\('battle\.takesTipHidden'/);
 });
 
-test('battle moves show Power (phy/spec) inline on the same row and tuck description into hover tooltip', () => {
+test('battle moves show Power (phy/spec) in compact 2-line cards and tuck description into hover tooltip', () => {
   const panel = src('session-info.mjs');
   const css = readFileSync(new URL('../web/session-info.css', import.meta.url), 'utf8');
   assert.doesNotMatch(panel, /bt-move-desc|bt-move-meta/);
   assert.match(panel, /const moveDetails = \(id, info\) => \{/);
-  assert.match(panel, /inline: clsShort \? `\| \$\{info\.power > 0 \? info\.power : '—'\} \(\$\{clsShort\}\)` : ''/);
+  assert.match(panel, /stat: clsShort \? `\$\{info\.power > 0 \? info\.power : '—'\} \(\$\{clsShort\}\)` : ''/);
   assert.match(panel, /tip: `\$\{meta\}\\n\$\{desc\}`/);
   assert.match(panel, /<li key=\$\{id\} title=\$\{details\.tip\}>/);
   assert.match(panel, /<li key=\$\{x\.key\} title=\$\{details\?\.tip \|\| undefined\}>/);
-  assert.match(panel, /<span class="bt-move-main">/);
-  assert.match(panel, /<span class="bt-move-stat num">\$\{inline\}<\/span>/);
+  assert.match(panel, /<div class="bt-move-top">/);
+  assert.match(panel, /<div class="bt-move-bot">/);
+  assert.match(panel, /<span class="bt-move-stat num">\$\{details\.stat\}<\/span>/);
   const rowSize = Number(css.match(/\.bt-moves li\s*\{[^}]*font-size:\s*([\d.]+)px/)?.[1]);
   const statSize = Number(css.match(/\.bt-move-stat\s*\{[^}]*font-size:\s*([\d.]+)px/)?.[1]);
   assert.ok(rowSize > 0 && statSize > 0);
   assert.ok(statSize < rowSize, `expected smaller inline stat (${statSize}) than move row (${rowSize})`);
 });
 
-test('Moves section and both move subsections collapse individually; opponent heading is "Opponent move"', () => {
+test('Moves section shows side-by-side player/foe sprites VS header and collapses columns individually', () => {
   const panel = src('session-info.mjs');
   const css = readFileSync(new URL('../web/session-info.css', import.meta.url), 'utf8');
   assert.match(panel, /export function BattlePanel\(\{[^}]*movesOpen = true, myMovesOpen = true[^}]*\}\)/);
@@ -88,8 +89,11 @@ test('Moves section and both move subsections collapse individually; opponent he
   assert.match(panel, /myMovesFold=\$\{onPrefs \? \{ open: myMovesOpen, toggle: \(\) => onPrefs\(\{ myMoves: !myMovesOpen \}\) \} : null\}/);
   assert.match(panel, /<button type="button" class="bt-fold" aria-expanded=\$\{myOpen\} aria-controls=\$\{myListId\} onClick=\$\{myMovesFold\.toggle\}>/);
   assert.match(panel, /<ul class="bt-moves" id=\$\{myListId\} hidden=\$\{!myOpen\}>\n\s+\$\{myOpen && myMoves\.map/);
-  assert.match(panel, /const title = t\('battle\.danger', 'Opponent move'\);/);
+  assert.match(panel, /<span class="bt-duel-vs px" aria-hidden="true">VS<\/span>/);
+  assert.match(panel, /const foeTitle = many \? t\('battle\.danger', 'Opponent move'\) : t\('battle\.yourMoves', '\{mon\}’s moves', \{ mon: speciesName\(foes\[0\]\.f\.species\) \}\);/);
   assert.match(src('play.mjs'), /movesOpen=\$\{panelPrefs\.moves\} myMovesOpen=\$\{panelPrefs\.myMoves\}/);
+  assert.match(css, /\.bt-duel-head \{ display: grid;/);
+  assert.match(css, /\.bt-duel-cols \{ display: grid;/);
   assert.match(css, /\.bt-block\.folded > h4 \{ margin-bottom: 0; \}/);
   assert.match(css, /\.bt-moves-group-body\[hidden\], \.bt-moves\[hidden\] \{ display: none; \}/);
 });

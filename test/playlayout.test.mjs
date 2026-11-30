@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DOCK_W, DOCK_GAP, BAR_H, FOLDED, dockHeight, fit, pictureFor, dockSide, tileColumns, tileHeight, rightDockWidth, initials } from '../web/lib/playlayout.mjs';
+import { DOCK_W, DOCK_GAP, BAR_H, FOLDED, PANEL_IDS, MIN_STAGE_W, dockHeight, fit, pictureFor, dockSide, tileColumns, tileHeight, rightDockWidth, initials, normalizeDockLayout, panelSideOf, movePanelSide, reorderPanel, togglePanelCollapsed, applyLayoutPreset } from '../web/lib/playlayout.mjs';
 import { sharpScale, dsTouchAt, WHOLE_MAX_LOSS } from '../web/lib/pixelscale.mjs';
 import { CTR_LAYOUTS, ctrLayout, ctrLayoutAspect, ctrTouchAt } from '../shared/ctrlayout.mjs';
 
@@ -231,4 +231,96 @@ test('the partners\' video stays at the picture\'s own size (no extra upload fro
   const info = read('views/session-info.mjs');
   assert.doesNotMatch(info, /sl-groups-variant|gchain|gcard/, 'the chain look is gone');
   assert.match(info, /class=\$\{`gtable n\$\{slots\.length\}`\}/);
+});
+
+test('left + right dock sizing, fold expansion, narrow fallback and rightDockWidth with leftSpace', () => {
+  const a1440 = area(1440, 900);
+  // stacked DS on 1440x900 is height-limited: opening a left dock costs 0 pixels
+  const dsRightOnly = pictureFor(a1440, AR.dsTb, 'right', { leftW: 0, rightW: DOCK_W });
+  const dsBoth = pictureFor(a1440, AR.dsTb, 'right', { leftW: DOCK_W, rightW: DOCK_W });
+  assert.deepEqual(dsBoth, dsRightOnly);
+
+  // GBA on 1440x900 is width-limited with two docks: folding left dock expands picture cleanly
+  const gbaBothOpen = pictureFor(a1440, AR.gba, 'right', { leftW: DOCK_W, leftFolded: false, rightW: DOCK_W, rightFolded: false });
+  const gbaLeftFold = pictureFor(a1440, AR.gba, 'right', { leftW: DOCK_W, leftFolded: true, rightW: DOCK_W, rightFolded: false });
+  assert.ok(gbaLeftFold.w > gbaBothOpen.w && gbaLeftFold.h > gbaBothOpen.h);
+
+  // left-only dock gives same size as right-only dock
+  const gbaLeftOnly = pictureFor(a1440, AR.gba, 'left', { leftW: DOCK_W, rightW: 0 });
+  const gbaRightOnly = pictureFor(a1440, AR.gba, 'right', { leftW: 0, rightW: DOCK_W });
+  assert.deepEqual(gbaLeftOnly, gbaRightOnly);
+
+  // dockSide stays in side mode on 1440x900 GBA with both docks, falls back to bottom when stage < MIN_STAGE_W
+  assert.equal(dockSide(a1440, AR.gba, { dockH: dockHeight(2), leftW: DOCK_W, rightW: DOCK_W }), 'right');
+  const tight = { w: DOCK_W * 2 + DOCK_GAP * 2 + MIN_STAGE_W - 10, h: 800 };
+  assert.equal(dockSide(tight, AR.gba, { dockH: dockHeight(2), leftW: DOCK_W, rightW: DOCK_W }), 'bottom');
+
+  // rightDockWidth reserves leftSpace before expanding
+  assert.equal(rightDockWidth({ w: 1200, h: 850 }, 500, 660, { leftSpace: DOCK_W + DOCK_GAP }), 372);
+  assert.equal(rightDockWidth({ w: 1500, h: 850 }, 300, 660, { leftSpace: DOCK_W + DOCK_GAP }), 660);
+});
+
+test('dock layout normalization, moving sides, reordering past hidden panels, collapsing and presets', () => {
+  const def = normalizeDockLayout(null);
+  assert.deepEqual(def, { left: [], right: [...PANEL_IDS], collapsed: {} });
+
+  // deduplicates invalid/repeated IDs (`left` wins), appends missing IDs to right, filters collapsed
+  const messy = normalizeDockLayout({
+    left: ['place', 'bogus', 'wild', 'place'],
+    right: ['wild', 'team'],
+    collapsed: { team: true, bogus: true, place: false },
+  });
+  assert.deepEqual(messy.left, ['place', 'wild']);
+  assert.equal(messy.right[0], 'team');
+  for (const id of PANEL_IDS) assert.ok(messy.left.includes(id) || messy.right.includes(id));
+  assert.deepEqual(messy.collapsed, { team: true });
+
+  assert.equal(panelSideOf(messy, 'wild'), 'left');
+  assert.equal(panelSideOf(messy, 'team'), 'right');
+
+  const swapped = movePanelSide(messy, 'battle', 'left');
+  assert.equal(panelSideOf(swapped, 'battle'), 'left');
+  assert.ok(!swapped.right.includes('battle'));
+  assert.equal(movePanelSide(swapped, 'battle', 'left'), swapped);
+  assert.equal(panelSideOf(movePanelSide(swapped, 'battle'), 'battle'), 'right');
+
+  // reorderPanel skips invisible IDs when visibleIds is passed
+  const ordered = normalizeDockLayout({ left: [], right: ['raid', 'link', 'place', 'wild', 'battle', 'team', 'partners'] });
+  const movedUp = reorderPanel(ordered, 'place', -1, ['place', 'battle', 'team']);
+  assert.equal(movedUp, ordered, 'place is first among visible right panels');
+  const battleUp = reorderPanel(ordered, 'battle', -1, ['place', 'battle', 'team']);
+  assert.ok(battleUp.right.indexOf('battle') < battleUp.right.indexOf('place'));
+
+  const c1 = togglePanelCollapsed(def, 'team');
+  assert.equal(c1.collapsed.team, true);
+  const c2 = togglePanelCollapsed(c1, 'team');
+  assert.equal('team' in c2.collapsed, false);
+
+  const split = applyLayoutPreset(c1, 'split');
+  assert.deepEqual(split.left, ['place', 'wild']);
+  assert.equal(split.collapsed.team, true);
+  const backRight = applyLayoutPreset(split, 'right');
+  assert.deepEqual(backRight.left, []);
+  assert.deepEqual(backRight.right, [...PANEL_IDS]);
+  assert.equal(backRight.collapsed.team, true);
+  const fullReset = applyLayoutPreset(split, 'reset');
+  assert.deepEqual(fullReset, { left: [], right: [...PANEL_IDS], collapsed: {} });
+});
+
+test('layout popover, hover swap controls and dual-dock wiring in play views', () => {
+  const read = (p) => readFileSync(new URL(`../web/${p}`, import.meta.url), 'utf8');
+  const dock = read('views/playdock.mjs');
+  const play = read('views/play.mjs');
+  const info = read('views/session-info.mjs');
+  for (const sym of ['useDockLayout', 'LayoutButton', 'dock-sec-swap', 'dock-sec-bar']) {
+    assert.ok(dock.includes(sym), `playdock.mjs includes ${sym}`);
+  }
+  for (const sym of ['useDockLayout', 'LayoutButton', 'side="left"', 'side="right"', 'makeSideCtl']) {
+    assert.ok(play.includes(sym), `play.mjs includes ${sym}`);
+  }
+  assert.ok(info.includes('sideCtl = null'), 'session-info.mjs accepts sideCtl');
+  const css = read('playdock.css');
+  assert.ok(dock.includes('dock-sec-${s.id}') && !dock.includes('dock-sec ${s.id}'), 'dock-sec uses prefixed section id class to avoid .battle collision');
+  assert.ok(css.includes('.dock-sec-battle') && !css.includes('.dock-sec.battle'), 'playdock.css uses .dock-sec-battle');
+  assert.ok(css.includes('.dock-sec > .battle, .dock-sec > .wild-panel, .dock-sec > .run-strip, .dock-sec > .link-bar { flex: none; }'), 'dock cards do not shrink inside flex .dock-sec');
 });

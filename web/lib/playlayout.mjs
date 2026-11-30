@@ -27,26 +27,44 @@ export function fit(w, h, ar) {
   return { w: Math.floor(pw), h: Math.floor(pw / ar) };
 }
 
+/** Canonical play-view dock panel IDs (defines default order in the right dock). */
+export const PANEL_IDS = ['raid', 'link', 'place', 'wild', 'battle', 'team', 'partners'];
+/** Default panel arrangement: all panels stacked in the right dock. */
+export const DEFAULT_LAYOUT = { left: [], right: [...PANEL_IDS], collapsed: {} };
+/** Split preset: location & wild encounters on the left, live battle, link, team & partners on the right. */
+export const SPLIT_LAYOUT = { left: ['place', 'wild'], right: ['raid', 'link', 'battle', 'team', 'partners'], collapsed: {} };
+/** Minimum stage width before falling back from dual side docks to the bottom dock. */
+export const MIN_STAGE_W = 420;
+const VALID_PANEL = new Set(PANEL_IDS);
+
 /**
  * The picture's size in the play area `area` ({ w, h }) with the dock on `side` – the dock's own room, the gap and the
- * game bar under the picture taken off. `folded`: the dock is only its strip.
+ * game bar under the picture taken off. Supports optional left + right side docks.
  */
-export function pictureFor(area, ar, side, { dockW = DOCK_W, dockH = dockHeight(1), gap = DOCK_GAP, bar = BAR_H, folded = false } = {}) {
+export function pictureFor(area, ar, side, { dockW = DOCK_W, dockH = dockHeight(1), gap = DOCK_GAP, bar = BAR_H, folded = false, leftW = 0, leftFolded = false, rightW = dockW, rightFolded = folded } = {}) {
   if (!area?.w || !area?.h) return { w: 0, h: 0 };
-  const room = folded ? FOLDED : side === 'bottom' ? dockH : dockW;
-  return side === 'bottom' ? fit(area.w, area.h - room - gap - bar, ar) : fit(area.w - room - gap, area.h - bar, ar);
+  if (side === 'bottom') {
+    const room = folded ? FOLDED : dockH;
+    return fit(area.w, area.h - room - gap - bar, ar);
+  }
+  const lw = leftW > 0 ? (leftFolded ? FOLDED : leftW) + gap : 0;
+  const rw = rightW > 0 ? (rightFolded ? FOLDED : rightW) + gap : 0;
+  return fit(Math.max(0, area.w - lw - rw), area.h - bar, ar);
 }
 
 /**
  * Where the dock goes for a picture of aspect `ar` in `area`: the side that leaves the bigger picture. Deterministic –
  * the same area and aspect always give the same side (no memory of the last one), and it is decided with the dock
  * open, so folding or unfolding it never moves it to the other side. Near a tie (within 2 %) the right side wins: a
- * column reads better than a strip.
+ * column reads better than a strip. When both left and right docks are populated and the stage would squeeze below
+ * MIN_STAGE_W, falls back to the bottom dock.
  */
 export function dockSide(area, ar, opts = {}) {
   if (!area?.w || !area?.h || !(ar > 0)) return 'right';
+  const gap = opts.gap ?? DOCK_GAP;
+  if (opts.leftW > 0 && opts.rightW > 0 && area.w - opts.leftW - opts.rightW - 2 * gap < MIN_STAGE_W) return 'bottom';
   const size = (side) => {
-    const p = pictureFor(area, ar, side, { ...opts, folded: false });
+    const p = pictureFor(area, ar, side, { ...opts, leftW: 0, leftFolded: false, rightW: opts.dockW ?? DOCK_W, rightFolded: false, folded: false });
     return p.w * p.h;
   };
   return size('bottom') > size('right') * 1.02 ? 'bottom' : 'right';
@@ -73,10 +91,96 @@ export function tileColumns(n, ar, box, gap = 8) {
   return best.c;
 }
 
-/** The right dock's width: the spare room next to the picture (the game bar's width counts), DOCK_W … max. */
-export function rightDockWidth(area, stageW, max = 660) {
+/** The right dock's width: the spare room next to the picture (the game bar's width and any left dock count), DOCK_W … max. */
+export function rightDockWidth(area, stageW, max = 660, { leftSpace = 0 } = {}) {
   if (!area?.w) return DOCK_W;
-  return Math.max(DOCK_W, Math.min(max, Math.floor(area.w - stageW - DOCK_GAP)));
+  return Math.max(DOCK_W, Math.min(max, Math.floor(area.w - stageW - DOCK_GAP - leftSpace)));
+}
+
+/** Validates and normalizes persisted dock layout `{ left, right, collapsed }`. */
+export function normalizeDockLayout(raw) {
+  const seen = new Set();
+  const left = [];
+  const right = [];
+  for (const id of Array.isArray(raw?.left) ? raw.left : []) {
+    if (VALID_PANEL.has(id) && !seen.has(id)) {
+      seen.add(id);
+      left.push(id);
+    }
+  }
+  for (const id of Array.isArray(raw?.right) ? raw.right : []) {
+    if (VALID_PANEL.has(id) && !seen.has(id)) {
+      seen.add(id);
+      right.push(id);
+    }
+  }
+  for (const id of PANEL_IDS) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      right.push(id);
+    }
+  }
+  const collapsed = {};
+  if (raw?.collapsed && typeof raw.collapsed === 'object') {
+    for (const id of PANEL_IDS) {
+      if (raw.collapsed[id] === true) collapsed[id] = true;
+    }
+  }
+  return { left, right, collapsed };
+}
+
+/** Which side dock (`'left'` | `'right'`) holds `id`. */
+export const panelSideOf = (layout, id) => (layout?.left?.includes(id) ? 'left' : 'right');
+
+/** Moves `id` to `targetSide` (`'left'` | `'right'`), or swaps sides when `targetSide` is omitted. */
+export function movePanelSide(layout, id, targetSide = null) {
+  if (!VALID_PANEL.has(id)) return layout;
+  const norm = normalizeDockLayout(layout);
+  const cur = panelSideOf(norm, id);
+  const dest = targetSide === 'left' || targetSide === 'right' ? targetSide : cur === 'left' ? 'right' : 'left';
+  if (dest === cur) return layout;
+  const left = norm.left.filter((x) => x !== id);
+  const right = norm.right.filter((x) => x !== id);
+  if (dest === 'left') left.push(id);
+  else right.push(id);
+  return { left, right, collapsed: norm.collapsed };
+}
+
+/** Moves `id` up (`dir < 0`) or down (`dir > 0`) within its side list, skipping hidden IDs when `visibleIds` is given. */
+export function reorderPanel(layout, id, dir, visibleIds = null) {
+  if (!VALID_PANEL.has(id) || !dir) return layout;
+  const norm = normalizeDockLayout(layout);
+  const side = panelSideOf(norm, id);
+  const list = [...norm[side]];
+  const idx = list.indexOf(id);
+  if (idx < 0) return layout;
+  const step = dir < 0 ? -1 : 1;
+  const vis = visibleIds ? (visibleIds instanceof Set ? visibleIds : new Set(visibleIds)) : null;
+  let target = idx + step;
+  while (target >= 0 && target < list.length && vis && !vis.has(list[target])) target += step;
+  if (target < 0 || target >= list.length) return layout;
+  [list[idx], list[target]] = [list[target], list[idx]];
+  return { ...norm, [side]: list };
+}
+
+/** Toggles or explicitly sets the collapsed flag for one panel id. */
+export function togglePanelCollapsed(layout, id, force = null) {
+  if (!VALID_PANEL.has(id)) return layout;
+  const norm = normalizeDockLayout(layout);
+  const collapsed = { ...norm.collapsed };
+  const next = typeof force === 'boolean' ? force : !collapsed[id];
+  if (next) collapsed[id] = true;
+  else delete collapsed[id];
+  return { ...norm, collapsed };
+}
+
+/** Applies a built-in layout preset (`'right'`, `'split'`, or `'reset'`). */
+export function applyLayoutPreset(layout, preset) {
+  const norm = normalizeDockLayout(layout);
+  if (preset === 'reset') return { left: [], right: [...PANEL_IDS], collapsed: {} };
+  if (preset === 'split') return { left: [...SPLIT_LAYOUT.left], right: [...SPLIT_LAYOUT.right], collapsed: norm.collapsed };
+  if (preset === 'right') return { left: [], right: [...PANEL_IDS], collapsed: norm.collapsed };
+  return norm;
 }
 
 /**

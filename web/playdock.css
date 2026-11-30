@@ -14,17 +14,20 @@ html.platform-win32 .frame.rail-folded.app-native .rail-open ~ .main .session.fu
 html.platform-linux .frame.rail-folded.app-native .rail-open ~ .main .session.full:not(.is-fs) { padding-top: 54px; }
 
 .session.full .session-body { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: minmax(0, 1fr); }
-.session.full.dock-right.sized .session-body { grid-template-columns: var(--stage-w) var(--dock-w, 300px); justify-content: center; }
-.session.full.dock-right.dock-folded .session-body { grid-template-columns: minmax(0, 1fr) 48px; }
-.session.full.dock-right.dock-folded.sized .session-body { grid-template-columns: var(--stage-w) 48px; }
+.session.full.dock-right .session-body { grid-template-columns: minmax(0, 1fr) var(--right-col, 300px); }
+.session.full.dock-right.sized .session-body { grid-template-columns: var(--stage-w) var(--right-col, 300px); justify-content: center; }
+.session.full.dock-left-only .session-body { grid-template-columns: var(--left-col, 300px) minmax(0, 1fr); }
+.session.full.dock-left-only.sized .session-body { grid-template-columns: var(--left-col, 300px) var(--stage-w); justify-content: center; }
+.session.full.dock-both .session-body { grid-template-columns: var(--left-col, 300px) minmax(0, 1fr) var(--right-col, 300px); }
+.session.full.dock-both.sized .session-body { grid-template-columns: var(--left-col, 300px) var(--stage-w) var(--right-col, 300px); justify-content: center; }
 .session.full.dock-bottom .session-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) var(--dock-h, 196px); }
 .session.full.dock-bottom.sized .session-body { grid-template-rows: calc(var(--pic-h) + var(--bar-h)) var(--dock-h); align-content: center; }
 .session.full.dock-bottom.dock-folded.sized .session-body { grid-template-rows: calc(var(--pic-h) + var(--bar-h)) 48px; }
-/* folded without the picture growing: the same grid as open, the strip at its start – nothing moves */
-.session.full.dock-right.dock-keep.sized .session-body { grid-template-columns: var(--stage-w) var(--dock-w, 300px); }
+/* folded without the picture growing: keep the column / row size, anchor strip next to the game */
 .session.full.dock-bottom.dock-keep.sized .session-body { grid-template-rows: calc(var(--pic-h) + var(--bar-h)) var(--dock-h); }
-.dock-keep .dock.folded.right { justify-self: start; }
-.dock-keep .dock.folded.bottom { align-self: start; }
+.dock.folded.left.keep { justify-self: end; }
+.dock.folded.right.keep { justify-self: start; }
+.dock.folded.bottom.keep { align-self: start; }
 
 /* the picture with the game bar right under it, together in the middle of the stage */
 .session.full .session-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-width: 0; min-height: 0; }
@@ -34,19 +37,65 @@ html.platform-linux .frame.rail-folded.app-native .rail-open ~ .main .session.fu
 /* ---- the dock --------------------------------------------------------------------------------------------------- */
 .dock { min-width: 0; min-height: 0; display: flex; gap: 10px; }
 .dock-sec { display: flex; flex-direction: column; gap: 10px; flex: none; min-width: 0; border-radius: var(--r-l); }
-.dock-head { display: flex; align-items: center; gap: 2px; min-height: 30px; flex: none; min-width: 0; }
+.dock-sec > .battle, .dock-sec > .wild-panel, .dock-sec > .run-strip, .dock-sec > .link-bar { flex: none; }
+.dock-head { position: relative; z-index: 5; display: flex; align-items: center; gap: 2px; min-height: 30px; flex: none; min-width: 0; }
+.dock-head.secondary { justify-content: space-between; padding: 0 2px; }
+.dock-sec-label { font-family: var(--font-pixel); font-size: 13px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; }
 .dock-title { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
 .dock-title b { font-family: var(--font-pixel); font-size: 15px; font-weight: 400; color: var(--ink); }
 .dock-title .save-age { margin-left: 0; font-size: 11.5px; }
 .dock-head .btn.icon { width: 28px; height: 28px; min-width: 28px; padding: 0; display: grid; place-items: center; }
 .dock-head .btn.small { padding: 4px 9px; }
-.dock-head .dock-fold { color: var(--ink-2); }
-.dock-head .dock-fold:hover { color: var(--ink); }
+.dock-head .dock-fold, .dock-head .dock-layout-btn { color: var(--ink-2); }
+.dock-head .dock-fold:hover, .dock-head .dock-layout-btn:hover { color: var(--ink); }
 .dock-screen { display: flex; flex-direction: column; gap: 8px; padding: 10px; }
 
-/* on the right: one column that scrolls, the sections on top of each other */
-.dock.right { flex-direction: column; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
-.dock.right .dock-sec.team { flex: none; }
+/* section collapse chrome + hover quick-swap control */
+.dock-sec-bar { display: flex; align-items: center; gap: 6px; min-height: 22px; padding: 0 2px; color: var(--ink-3); min-width: 0; }
+.dock-sec-bar > svg { flex: none; opacity: .8; }
+.dock-sec-bar .bt-title { white-space: nowrap; }
+.dock-sec-bar .bt-ctls { margin-left: auto; }
+.dock-sec-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.dock-sec-dot.dot-live { background: var(--tri); }
+.dock-sec-dot.dot-warn { background: var(--warn); }
+.dock-sec-dot.dot-bad { background: var(--cir); }
+.dock-sec-sum { margin-left: auto; min-width: 0; max-width: 130px; font-size: 11px; color: var(--ink-3); text-align: right; }
+.dock-sec-sum + .bt-ctls { margin-left: 0; }
+.dock-sec.is-collapsed { gap: 0; }
+.dock-sec.is-collapsed .dock-sec-bar { padding: 7px 6px 7px 10px; border-radius: var(--r-l); background: var(--shell-2); border: 1px solid var(--edge); color: var(--ink-2); }
+.dock-sec-swap { opacity: 0; transition: opacity .12s; }
+.dock-sec:hover .dock-sec-swap, .dock-sec:focus-within .dock-sec-swap { opacity: 1; }
+@media (hover: none) { .dock-sec-swap { opacity: .85; } }
+
+/* panel layout popover in the dock header */
+.dock-layout-wrap { display: inline-flex; flex: none; }
+.dock-layout-pop { position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; right: 0; max-height: min(460px, 68vh); overflow-y: auto;
+  display: grid; gap: 8px; padding: 10px 12px; background: var(--sk-field, #18171c); border: 1px solid var(--edge-hi); border-radius: var(--r-l);
+  color: var(--ink-2); font-size: 12.5px; box-shadow: var(--lt-pop-shadow, 0 18px 44px #000c); }
+.dock.bottom .dock-layout-pop { position: fixed; top: auto; right: auto; bottom: calc(var(--dock-h, 196px) + 24px); left: 24px; width: min(310px, calc(100vw - 48px)); }
+.dl-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dl-head b { font-size: 13.5px; color: var(--ink); font-weight: 400; }
+.dl-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.dl-preset { padding: 5px 8px; border-radius: var(--r-s); border: 1px solid var(--edge); background: var(--shell-3); color: var(--ink-2);
+  font: inherit; font-size: 12px; cursor: pointer; text-align: center; }
+.dl-preset:hover, .dl-preset:focus-visible { color: var(--ink); border-color: var(--edge-hi); }
+.dl-preset.on { background: color-mix(in srgb, var(--p1) 18%, transparent); border-color: color-mix(in srgb, var(--p1) 55%, transparent); color: var(--ink); font-weight: 500; }
+.dl-group { display: grid; gap: 3px; }
+.dl-group-h { font-size: 11px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; margin-top: 2px; }
+.dl-empty { margin: 0; padding: 4px 2px; }
+.dl-row { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 3px 4px 3px 8px; border-radius: var(--r-s); background: var(--shell-3); border: 1px solid var(--edge); font-size: 12px; color: var(--ink); }
+.dl-row > svg { flex: none; color: var(--ink-2); }
+.dl-row.inactive { opacity: .62; }
+.dl-name { flex: 1; min-width: 0; }
+.dl-ctls { flex: none; display: inline-flex; gap: 1px; }
+.dl-ctls .btn.icon { width: 22px; height: 22px; min-width: 22px; padding: 0; display: grid; place-items: center; color: var(--ink-2); }
+.dl-ctls .btn.icon:hover:not(:disabled) { color: var(--ink); }
+.dl-ctls .btn.icon:disabled { opacity: .28; cursor: default; transform: none; box-shadow: none; }
+.dl-note { margin: 2px 0 0; }
+
+/* on the left / right: one column that scrolls, the sections on top of each other */
+.dock.left, .dock.right { flex-direction: column; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
+.dock.left .dock-sec-team, .dock.right .dock-sec-team { flex: none; }
 /* wide: two columns, each scrolls on its own – the partners' games in the second */
 .dock.right.wide { flex-direction: row; overflow: hidden; padding-right: 0; gap: 12px; }
 .dock-col { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; overflow-x: hidden; width: 300px; flex: none; }
@@ -55,11 +104,14 @@ html.platform-linux .frame.rail-folded.app-native .rail-open ~ .main .session.fu
 /* at the bottom: the sections side by side, as tall as the dock (each scrolls on its own); the row scrolls sideways */
 .dock.bottom { flex-direction: row; align-items: stretch; overflow-x: auto; overflow-y: hidden; }
 .dock.bottom .dock-sec { height: 100%; box-sizing: border-box; overflow-y: auto; overflow-x: hidden; }
-.dock.bottom .dock-sec.place { width: 260px; gap: 8px; }
-.dock.bottom .dock-sec.battle { width: 300px; }
-.dock.bottom .dock-sec.team { flex: 1 1 0; min-width: 300px; overflow: hidden; }
-.dock.bottom .dock-sec.team .dock-screen { flex: 1; min-height: 0; padding: 8px 10px 6px; }
-.dock.bottom .dock-sec.partners { overflow: hidden; flex: 0 1 auto; min-width: 0; }
+.dock.bottom .dock-sec-place { width: 260px; gap: 8px; }
+.dock.bottom .dock-sec-wild { width: 280px; }
+.dock.bottom .dock-sec-battle { width: 300px; }
+.dock.bottom .dock-sec-team { flex: 1 1 0; min-width: 300px; overflow: hidden; }
+.dock.bottom .dock-sec-team .dock-screen { flex: 1; min-height: 0; padding: 8px 10px 6px; }
+.dock.bottom .dock-sec-partners { overflow: hidden; flex: 0 1 auto; min-width: 0; }
+.dock.bottom .dock-sec.is-collapsed { width: auto; min-width: 150px; max-width: 240px; flex: none; height: auto; align-self: flex-start; }
+.dock.bottom .dock-sec.is-collapsed:first-child { gap: 8px; min-width: 250px; max-width: 300px; }
 .dock.bottom .dock-head { min-height: 28px; }
 .dock.bottom .dock-title { flex-direction: row; align-items: baseline; gap: 8px; }
 .dock.bottom .dock-title .save-age { display: none; }
@@ -74,7 +126,7 @@ html.platform-linux .frame.rail-folded.app-native .rail-open ~ .main .session.fu
 
 /* folded: a slim strip – one button per section (with its dot), the partners' initials */
 .dock.folded { box-sizing: border-box; align-items: center; gap: 4px; padding: 6px; border-radius: 14px; background: var(--sk-well, #141318); box-shadow: var(--lt-inset, inset 0 1px 2px #0008); }
-.dock.folded.right { flex-direction: column; align-self: start; width: 48px; }
+.dock.folded.left, .dock.folded.right { flex-direction: column; align-self: start; width: 48px; }
 .dock.folded.bottom { flex-direction: row; justify-self: center; height: 48px; }
 .dock-btn, .dock-who { position: relative; flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 10px;
   background: none; color: var(--ink-2); cursor: pointer; font: inherit; }
@@ -90,7 +142,7 @@ html.platform-linux .frame.rail-folded.app-native .rail-open ~ .main .session.fu
 .dock-who::after { content: ''; position: absolute; bottom: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); box-shadow: 0 0 0 2px #141318; }
 .dock-who.on::after { background: var(--tri); }
 .dock-sep { flex: none; background: var(--edge-hi); }
-.dock.folded.right .dock-sep { width: 20px; height: 1px; margin: 3px 0; }
+.dock.folded.left .dock-sep, .dock.folded.right .dock-sep { width: 20px; height: 1px; margin: 3px 0; }
 .dock.folded.bottom .dock-sep { width: 1px; height: 20px; margin: 0 3px; }
 
 /* ---- who is playing (LiveStatus) – also the place for the coming multiplayer status bar -------------------------- */
@@ -238,7 +290,7 @@ html.platform-win32 .app-native .rail-hint { left: 6px; }
 .link-bar.inline > .btn { flex: none; }
 .link-bar.inline > .btn:first-of-type { margin-left: 24px; }
 .link-bar.inline[data-phase='invited'], .link-bar.stage[data-phase='invited'] { border-color: color-mix(in srgb, var(--tri) 55%, var(--edge-hi)); }
-.dock.bottom .dock-sec.link { width: 280px; }
+.dock.bottom .dock-sec-link { width: 280px; }
 .link-bar.stage { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10; width: min(560px, calc(100% - 24px)); max-width: none; box-sizing: border-box;
   border-left: 3px solid var(--tri); box-shadow: 0 18px 44px #000c; animation: attn-pop .2s ease-out; }
 .link-bar.stage ~ .attn { top: 84px; }

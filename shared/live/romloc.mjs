@@ -385,6 +385,15 @@ export function gen3MapHeaders(rom) {
   return out;
 }
 
+/** Gen 3 map ('group.num') → region map section id, or null. */
+export function gen3MapSec(rom) {
+  const groups = gen3MapGroups(rom);
+  if (!groups) return null;
+  const mapsec = {};
+  for (const [key, h] of groups.maps) mapsec[key] = rom[h + 0x14];
+  return mapsec;
+}
+
 /** gMapGroups: the group table's offset and every map's header offset ['group.num', offset], or null. */
 function gen3MapGroups(rom) {
   const len = rom.length;

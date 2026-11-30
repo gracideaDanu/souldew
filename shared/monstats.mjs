@@ -130,6 +130,57 @@ export function hiddenPower(s, gen) {
 /** The sum of the EVs (Gen 3+: at most 510 in the games). */
 export const evTotal = (s) => (s?.evs ? s.evs.reduce((a, b) => a + b, 0) : null);
 
+/**
+ * Normalizes a Pokémon's base stats + live `summary` into rows ready for the hover stat overview card.
+ * `baseStats`: `[HP, Atk, Def, SpA, SpD, Spe]` (or 5-element Gen 1 array), or null when unknown.
+ */
+export function statOverview(mon, gen = 4, { baseStats = null } = {}) {
+  const s = cleanSummary(mon?.summary);
+  const g = Number(gen) || 4;
+  const isGb = g <= 2;
+  const count = g === 1 ? 5 : 6;
+  const hasBase = Array.isArray(baseStats) && baseStats.length >= count;
+  if (!hasBase && !s) return null;
+  const base = hasBase ? baseStats.slice(0, count) : null;
+  const bst = base ? base.reduce((a, b) => a + b, 0) : null;
+  const mapGb2 = (arr) => (arr ? [arr[0], arr[1], arr[2], arr[4], arr[4], arr[3]] : null);
+  const ivs = !isGb ? (s?.ivs || null) : g === 1 ? (s?.dvs || null) : mapGb2(s?.dvs || null);
+  const evs = !isGb ? (s?.evs || null) : g === 1 ? (s?.statExp || null) : mapGb2(s?.statExp || null);
+  const ivMax = isGb ? 15 : 31;
+  const evMax = isGb ? 65535 : 252;
+  const eff = !isGb && s?.nature !== undefined ? natureEffect(s.nature) : null;
+  const rows = Array.from({ length: count }, (_, idx) => ({
+    idx,
+    base: base ? base[idx] : null,
+    iv: ivs ? ivs[idx] : null,
+    ivMax,
+    ivPct: ivs ? Math.min(100, Math.round((ivs[idx] / ivMax) * 100)) : 0,
+    ivMaxed: ivs ? ivs[idx] >= ivMax : false,
+    ev: evs ? evs[idx] : null,
+    evMax,
+    evPct: evs ? Math.min(100, Math.round((evs[idx] / evMax) * 100)) : 0,
+    dir: !eff ? null : eff.up === idx ? 'up' : eff.down === idx ? 'down' : null,
+  }));
+  const rawIv = isGb ? s?.dvs : s?.ivs;
+  return {
+    isGb,
+    gen: g,
+    nature: !isGb && s?.nature !== undefined ? s.nature : null,
+    eff,
+    ability: !isGb && s?.ability ? s.ability : null,
+    abilityName: !isGb ? s?.abilityName || '' : '',
+    rows,
+    hasBase,
+    hasIv: !!ivs,
+    hasEv: !!evs,
+    bst,
+    ivTotal: rawIv ? rawIv.reduce((a, b) => a + b, 0) : null,
+    ivMaxTotal: rawIv ? (isGb ? 75 : 186) : null,
+    evTotal: !isGb ? evTotal(s) : null,
+    evMaxTotal: !isGb && s?.evs ? 510 : null,
+  };
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Pokémon Showdown export (the text format Showdown's teambuilder and the damage calculators import)
 

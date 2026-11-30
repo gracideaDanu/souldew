@@ -24,12 +24,12 @@ const load = () => {
 // and place names (shared/live/romloc.mjs), for Game Boy games its map headers (`gbMaps`, which the place is read by),
 // and for GBA games its species table (shared/live/romspecies.mjs).
 // `pending` while it loads; `data` null = the ROM has no location data (the tables still serve).
-const ROMLOC = { src: null, data: null, species: null, wram: null, gbMaps: null, own: null, pending: false };
+const ROMLOC = { src: null, data: null, species: null, wram: null, gbMaps: null, own: null, wild: null, pending: false };
 
 /** Starts loading the location data of the ROM at `src` (the /api/… URL the emulator loads); resolves when done. */
 export function loadRomLocations(src) {
   if (!src || ROMLOC.src === src) return ROMLOC.p || Promise.resolve();
-  Object.assign(ROMLOC, { src, data: null, species: null, wram: null, gbMaps: null, own: null, pending: true });
+  Object.assign(ROMLOC, { src, data: null, species: null, wram: null, gbMaps: null, own: null, wild: null, pending: true });
   setRomPlaces(null); // (another game's names don't apply any more)
   setRomSpecies(null);
   setRomTypes(null);
@@ -47,7 +47,7 @@ export function loadRomLocations(src) {
 function applyRomData(src, j) {
   if (ROMLOC.src !== src) return;
   Object.assign(ROMLOC, {
-    data: j?.data || null, species: j?.species || null, wram: j?.wram || null, gbMaps: j?.gbMaps || null, pending: false,
+    data: j?.data || null, species: j?.species || null, wram: j?.wram || null, gbMaps: j?.gbMaps || null, wild: j?.wild || null, pending: false,
     own: { items: j?.items || null, moves: j?.moves || null, types: j?.types || null, caps: j?.caps || null, capsWhy: j?.capsWhy || null, header: j?.header || null, vanilla: j ? j.vanilla !== false : null, layout3: j?.layout3 || null },
   });
   setRomPlaces(ROMLOC.data); // catches made now are named like the sign names their place
@@ -61,10 +61,13 @@ function applyRomData(src, j) {
  * board, another game) – the next session loads its own again.
  */
 export function resetRomData() {
-  Object.assign(ROMLOC, { src: null, data: null, species: null, wram: null, gbMaps: null, own: null, pending: false, p: null });
+  Object.assign(ROMLOC, { src: null, data: null, species: null, wram: null, gbMaps: null, own: null, wild: null, pending: false, p: null });
   setRomTypes(null);
   setRomSpecies(null);
 }
+
+/** The running ROM's wild encounter tables (shared/live/romwild.mjs), null while unknown. */
+export const romWildNow = () => ROMLOC.wild;
 
 /** The running ROM's species table (romSpecies(): { engine, map, unknown } – GBA only), null while unknown. */
 export const romSpeciesNow = () => ROMLOC.species;
@@ -101,7 +104,7 @@ export function readHere(entry, read, state = null) {
   const lang = currentLang();
   const table = locationLabel(r.gen, r.id, { maps: MAPS, ...LOC, gen4: gen4data() }, lang === 'de' ? 'de' : 'en');
   const name = placeName(r, { rom, table, lang });
-  return name ? { gen: r.gen, id: r.id, name } : null;
+  return name ? { gen: r.gen, id: r.id, name, ...(r.map !== undefined ? { map: r.map } : {}), ...(r.mapKey ? { mapKey: r.mapKey } : {}) } : null;
 }
 
 /** The sign's name for a link room (shared/live/location.mjs linkRoom). */
@@ -135,8 +138,8 @@ export function locationSupport(entry) {
   return ROMLOC.pending ? null : false;
 }
 
-/** Keeps the previous object while the place is the same (so the sign doesn't re-render every read). */
-export const nextHere = (prev, next) => (sameLocation(prev, next) && prev?.name === next?.name ? prev : next);
+/** Keeps the previous object while place and map ids match (so sub-map transitions update wild encounters without flashing the sign). */
+export const nextHere = (prev, next) => (sameLocation(prev, next) && prev?.name === next?.name && prev?.map === next?.map && prev?.mapKey === next?.mapKey ? prev : next);
 
 /** The run area this place counts as (same logic as a catch there), or null when it isn't one. */
 export function areaOfHere(doc, manifest, gen, here) {
