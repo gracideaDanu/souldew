@@ -11,6 +11,8 @@ struct ram_stream;
 
 /** A new seat set (its sound rate). */
 void avout_reset(double sample_rate);
+/** Set WSOLA pitch preservation mode for fast-forward audio. */
+void avout_set_pitch(bool on);
 /** VIDEO of `seat` (after WATCHED: the page knows those bytes for exactly this picture). */
 void avout_picture(int seat, struct ram_stream *rs, uint32_t frame);
 /**

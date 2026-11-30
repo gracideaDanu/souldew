@@ -1,0 +1,562 @@
+diff --git a/src/NDS.cpp b/src/NDS.cpp
+index c6dc85f..a4e2142 100644
+--- a/src/NDS.cpp
++++ b/src/NDS.cpp
+@@ -3512,6 +3512,7 @@ void NDS::ARM9IOWrite32(u32 addr, u32 val)
+             else
+             {
+                 bool wasempty = IPCFIFO9.IsEmpty();
++                if (IPCSendHook) IPCSendHook(IPCSendUser, val);
+                 IPCFIFO9.Write(val);
+                 if ((IPCFIFOCnt7 & 0x0400) && wasempty)
+                     SetIRQ(1, IRQ_IPCRecv);
+diff --git a/src/NDS.h b/src/NDS.h
+index 729706b..eed488c 100644
+--- a/src/NDS.h
++++ b/src/NDS.h
+@@ -259,6 +259,10 @@ private:
+ public: // TODO: Encapsulate the rest of these members
+     void* UserData;
+ 
++    // souldew: optional hook for ARM9 -> ARM7 IPC FIFO writes (NitroSDK sound command tracking)
++    void (*IPCSendHook)(void* user, u32 word) = nullptr;
++    void* IPCSendUser = nullptr;
++
+     int ConsoleType;
+     int CurCPU;
+ 
+diff --git a/src/SouldewAudio.h b/src/SouldewAudio.h
+new file mode 100644
+index 0000000..c831a8d
+--- /dev/null
++++ b/src/SouldewAudio.h
+@@ -0,0 +1,529 @@
++/*
++    Copyright 2026 souldew contributors
++
++    This file is part of souldew's patches to melonDS, licensed under the GNU GPL v3.
++*/
++
++#ifndef SOULDEW_AUDIO_H
++#define SOULDEW_AUDIO_H
++
++#include <algorithm>
++#include <cstdint>
++#include <cstring>
++
++#include "NDS.h"
++
++namespace melonDS
++{
++
++// Tracks NitroSDK ARM9 -> ARM7 sound commands over IPC FIFO tag 7, identifies active multi-track
++// SSEQ music vs SFX/cries/streams, computes the active SSEQ's IEEE CRC32 so the frontend's
++// SdatSynth can synthesize 1x BGM, and mutes ONLY music players in SNDWork.players during turbo
++// so live emulator audio outputs sped-up SFX alone.
++struct SouldewAudio
++{
++    static constexpr s16 kFaderMute = -10000;
++    static constexpr u32 kPxiTagSound = 7;
++
++    struct Player
++    {
++        bool active = false;
++        bool prepared = false;
++        bool paused = false;
++        bool isMusic = false;
++        bool muted = false;
++        bool hasPrio = false;
++        bool hasVol = false;
++        u8 prio = 64;
++        u8 volume = 127;
++        s16 fader = 0;
++        u32 crc = 0;
++        u32 order = 0;
++        u32 age = 0;
++    };
++
++    NDS* nds = nullptr;
++    Player players[16] {};
++    u32 streamChannels = 0;
++    u32 seqOrder = 0;
++    u32 driverPlayersAddr = 0;
++    bool oldCmdLayout = false;
++    bool muteBgm = false;
++    bool dirty = false;
++    int findCooldown = 0;
++    int checkTick = 0;
++
++    u32 lastReportedCrc = 0;
++    bool lastReportedActive = false;
++    bool lastReportedStream = false;
++
++    static u32 Rd32(const u8* p) noexcept
++    {
++        u32 v;
++        std::memcpy(&v, p, 4);
++        return v;
++    }
++
++    static void Wr32(u8* p, u32 v) noexcept
++    {
++        std::memcpy(p, &v, 4);
++    }
++
++    static int PopCount16(u32 m) noexcept
++    {
++        int n = 0;
++        for (u32 v = m & 0xFFFFu; v; v &= v - 1) n++;
++        return n;
++    }
++
++    // Standard IEEE 802.3 CRC32 (matches web/lib/sdat.mjs crc32).
++    static u32 Crc32(const u8* data, u32 len) noexcept
++    {
++        static u32 table[256];
++        static bool ready = false;
++        if (!ready)
++        {
++            for (u32 i = 0; i < 256; i++)
++            {
++                u32 c = i;
++                for (int k = 0; k < 8; k++) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
++                table[i] = c;
++            }
++            ready = true;
++        }
++        u32 crc = 0xFFFFFFFFu;
++        for (u32 i = 0; i < len; i++) crc = table[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
++        return crc ^ 0xFFFFFFFFu;
++    }
++
++    void Attach(NDS* n) noexcept
++    {
++        if (n == nds)
++        {
++            if (nds && (nds->IPCSendHook != &OnIpcSend || nds->IPCSendUser != this))
++            {
++                ResetTracking();
++                nds->IPCSendHook = &OnIpcSend;
++                nds->IPCSendUser = this;
++            }
++            return;
++        }
++        nds = n;
++        ResetTracking();
++        if (nds)
++        {
++            nds->IPCSendHook = &OnIpcSend;
++            nds->IPCSendUser = this;
++        }
++    }
++
++    void ResetTracking() noexcept
++    {
++        for (Player& pl : players) pl = Player{};
++        streamChannels = 0;
++        seqOrder = 0;
++        driverPlayersAddr = 0;
++        oldCmdLayout = false;
++        findCooldown = 0;
++        checkTick = 0;
++        dirty = true;
++    }
++
++    bool ClassifySseq(u32 seqBase, u32 seqOffset, u32& outCrc) const noexcept
++    {
++        if (!nds || !nds->MainRAM || seqOffset != 0) return false;
++        if (seqBase < 0x0200001Cu || seqBase >= 0x03000000u) return false;
++        const u32 ramSize = nds->MainRAMMask + 1u;
++        const u32 off = (seqBase - 0x1Cu) & nds->MainRAMMask;
++        if (off + 0x20u > ramSize) return false;
++        const u8* f = &nds->MainRAM[off];
++        if (std::memcmp(f, "SSEQ", 4) != 0) return false;
++        const u32 fileSize = Rd32(f + 8);
++        if (fileSize < 0x20u || fileSize > 0x100000u || off + fileSize > ramSize) return false;
++        const u32 dataOff = Rd32(f + 0x18);
++        if (dataOff < 0x1Cu || dataOff >= fileSize) return false;
++        const u8* d = f + dataOff;
++        const u32 rem = fileSize - dataOff;
++        int tracks = 1;
++        if (rem >= 3 && d[0] == 0xFE)
++            tracks = PopCount16(static_cast<u32>(d[1]) | (static_cast<u32>(d[2]) << 8));
++        if (tracks < 4) return false;
++        outCrc = Crc32(f, fileSize);
++        return true;
++    }
++
++    static void OnIpcSend(void* user, u32 word) noexcept
++    {
++        auto* self = static_cast<SouldewAudio*>(user);
++        if (self) self->HandleFifoWord(word);
++    }
++
++    void HandleFifoWord(u32 word) noexcept
++    {
++        if (!nds || nds->ConsoleType != 0 || !nds->MainRAM) return;
++        if ((word & 0x1Fu) != kPxiTagSound) return;
++
++        const u32 ramSize = nds->MainRAMMask + 1u;
++        u32 addr = word >> 6;
++        for (int guard = 0; guard < 256 && (addr >> 24) == 0x02u; guard++)
++        {
++            const u32 off = addr & nds->MainRAMMask;
++            if (off + 24u > ramSize) break;
++            u8* node = &nds->MainRAM[off];
++            const u32 next = Rd32(node + 0);
++            u32 id = Rd32(node + 4);
++            const u32 a0 = Rd32(node + 8);
++            const u32 a1 = Rd32(node + 12);
++            const u32 a2 = Rd32(node + 16);
++            const u32 a3 = Rd32(node + 20);
++            addr = next;
++
++            if (!oldCmdLayout && id == 3 && a1 >= 4 && a1 <= 6 && (a3 == 1 || a3 == 2))
++                oldCmdLayout = true;
++            if (oldCmdLayout)
++            {
++                if (id == 2) id = 0xFFFFFFFFu;
++                else if (id >= 3) id += 3;
++            }
++
++            const int p = static_cast<int>(a0 & 0xFu);
++            Player& pl = players[p];
++
++            switch (id)
++            {
++            case 0: // START_SEQ
++            case 2: // PREPARE_SEQ
++            {
++                pl = Player{};
++                u32 crc = 0;
++                if (ClassifySseq(a1, a2, crc))
++                {
++                    pl.isMusic = true;
++                    pl.crc = crc;
++                }
++                if (id == 0)
++                {
++                    pl.active = true;
++                    pl.age = 0;
++                    if (pl.isMusic) pl.order = ++seqOrder;
++                }
++                else
++                {
++                    pl.prepared = true;
++                }
++                dirty = true;
++                break;
++            }
++
++            case 3: // START_PREPARED_SEQ
++                if (pl.prepared || pl.isMusic)
++                {
++                    pl.active = true;
++                    pl.prepared = false;
++                    pl.paused = false;
++                    pl.age = 0;
++                    if (pl.isMusic) pl.order = ++seqOrder;
++                    dirty = true;
++                }
++                break;
++
++            case 1: // STOP_SEQ
++                pl.active = false;
++                pl.prepared = false;
++                pl.paused = false;
++                pl.muted = false;
++                dirty = true;
++                break;
++
++            case 4: // PAUSE_SEQ
++                pl.paused = (a1 != 0);
++                dirty = true;
++                break;
++
++            case 6: // PLAYER_PARAM
++            {
++                if (a1 == 4 && a3 == 1)
++                {
++                    pl.prio = static_cast<u8>(a2 & 0xFFu);
++                    pl.hasPrio = true;
++                }
++                else if (a1 == 5 && a3 == 1)
++                {
++                    pl.volume = static_cast<u8>(a2 & 0xFFu);
++                    pl.hasVol = true;
++                }
++                else if (a1 == 6 && a3 == 2)
++                {
++                    pl.fader = static_cast<s16>(a2 & 0xFFFFu);
++                }
++                else
++                {
++                    break;
++                }
++
++                if (muteBgm && pl.isMusic && (pl.active || pl.prepared))
++                {
++                    if (a1 == 6 && a3 == 2)
++                    {
++                        Wr32(node + 16, static_cast<u32>(static_cast<u16>(kFaderMute)));
++                    }
++                    else
++                    {
++                        if ((!pl.hasPrio || !pl.hasVol) && FindDriverPlayers())
++                        {
++                            const u32 px = driverPlayersAddr + 0x24u * static_cast<u32>(p);
++                            if (!pl.hasPrio) pl.prio = nds->ARM7Read8(px + 4);
++                            if (!pl.hasVol) pl.volume = nds->ARM7Read8(px + 5);
++                        }
++                        const u32 packed = static_cast<u32>(pl.prio)
++                            | (static_cast<u32>(pl.volume) << 8)
++                            | (static_cast<u32>(static_cast<u16>(kFaderMute)) << 16);
++                        Wr32(node + 12, 4u);
++                        Wr32(node + 16, packed);
++                        Wr32(node + 20, 4u);
++                    }
++                    pl.muted = true;
++                }
++                break;
++            }
++
++            case 26: // LOCK_CHANNEL
++                if (PopCount16(a0) >= 2)
++                {
++                    streamChannels |= (a0 & 0xFFFFu);
++                    dirty = true;
++                }
++                break;
++
++            case 27: // UNLOCK_CHANNEL
++                if (streamChannels & (a0 & 0xFFFFu))
++                {
++                    streamChannels &= ~(a0 & 0xFFFFu);
++                    dirty = true;
++                }
++                break;
++
++            default:
++                break;
++            }
++        }
++    }
++
++    bool ValidDriverPlayer(u32 x, bool needActive) const noexcept
++    {
++        if (!nds || !nds->MainRAM) return false;
++        const u8 flags = nds->ARM7Read8(x);
++        if (needActive && !(flags & 1u)) return false;
++        if (flags > 7u) return false;
++        if (nds->ARM7Read8(x + 1) > 15u) return false;
++        const u32 bank = nds->ARM7Read32(x + 0x20);
++        if ((bank >> 24) != 0x02u) return false;
++        const u32 ramSize = nds->MainRAMMask + 1u;
++        const u32 off = bank & nds->MainRAMMask;
++        if (off + 4u > ramSize || std::memcmp(&nds->MainRAM[off], "SBNK", 4) != 0) return false;
++        for (u32 i = 0; i < 16; i++)
++        {
++            const u8 t = nds->ARM7Read8(x + 8u + i);
++            if (t != 0xFFu && t >= 32u) return false;
++        }
++        return nds->ARM7Read8(x + 8u) < 32u;
++    }
++
++    bool ValidPlayersArray(u32 base) const noexcept
++    {
++        if (!nds) return false;
++        for (u32 p = 0; p < 16; p++)
++        {
++            const u32 x = base + 0x24u * p;
++            if (nds->ARM7Read8(x + 1) != p || nds->ARM7Read8(x) > 7u) return false;
++        }
++        return true;
++    }
++
++    bool FindDriverPlayers() noexcept
++    {
++        if (!nds || !nds->MainRAM) return false;
++        if (driverPlayersAddr)
++        {
++            if (ValidPlayersArray(driverPlayersAddr))
++            {
++                for (u32 p = 0; p < 16; p++)
++                    if (ValidDriverPlayer(driverPlayersAddr + 0x24u * p, true)) return true;
++            }
++            else
++            {
++                driverPlayersAddr = 0;
++            }
++        }
++        if (findCooldown > 0)
++        {
++            findCooldown--;
++            return false;
++        }
++        static constexpr u32 ranges[2][2] = {
++            {0x037F8000u, 0x03810000u},
++            {0x02380000u, 0x023C0000u},
++        };
++        for (const auto& r : ranges)
++        {
++            for (u32 x = r[0]; x + 0x24u <= r[1]; x += 4u)
++            {
++                if (!ValidDriverPlayer(x, true)) continue;
++                const u32 id = nds->ARM7Read8(x + 1);
++                if (x < 0x24u * id) continue;
++                const u32 base = x - 0x24u * id;
++                if (base < r[0] || base + 0x24u * 16u > r[1]) continue;
++                if (!ValidPlayersArray(base)) continue;
++                driverPlayersAddr = base;
++                return true;
++            }
++        }
++        findCooldown = 30;
++        return false;
++    }
++
++    void ApplyMute(bool wantMute) noexcept
++    {
++        muteBgm = wantMute;
++        if (!nds || nds->ConsoleType != 0) return;
++
++        if (!wantMute)
++        {
++            bool anyMuted = false;
++            for (const Player& pl : players) anyMuted |= pl.muted;
++            if (!anyMuted) return;
++            if (!FindDriverPlayers())
++            {
++                for (Player& pl : players) pl.muted = false;
++                return;
++            }
++            for (u32 p = 0; p < 16; p++)
++            {
++                Player& pl = players[p];
++                if (!pl.muted) continue;
++                nds->ARM7Write16(driverPlayersAddr + 0x24u * p + 6u, static_cast<u16>(pl.fader));
++                pl.muted = false;
++            }
++            return;
++        }
++
++        if (!FindDriverPlayers()) return;
++        for (u32 p = 0; p < 16; p++)
++        {
++            Player& pl = players[p];
++            const u32 x = driverPlayersAddr + 0x24u * p;
++            if (pl.isMusic && (pl.active || pl.prepared))
++            {
++                const s16 cur = static_cast<s16>(nds->ARM7Read16(x + 6u));
++                if (!pl.muted && cur > kFaderMute) pl.fader = cur;
++                if (cur != kFaderMute) nds->ARM7Write16(x + 6u, static_cast<u16>(kFaderMute));
++                pl.muted = true;
++            }
++            else if (pl.muted)
++            {
++                nds->ARM7Write16(x + 6u, static_cast<u16>(pl.fader));
++                pl.muted = false;
++            }
++        }
++    }
++
++    void RecoverAfterLoad() noexcept
++    {
++        ResetTracking();
++        if (!nds || nds->ConsoleType != 0 || !FindDriverPlayers())
++        {
++            dirty = true;
++            return;
++        }
++        const u32 tracksBase = driverPlayersAddr + 0x24u * 16u;
++        for (u32 p = 0; p < 16; p++)
++        {
++            const u32 x = driverPlayersAddr + 0x24u * p;
++            const u8 flags = nds->ARM7Read8(x);
++            if (!(flags & 1u) || nds->ARM7Read8(x + 1) != p) continue;
++            const u8 track0 = nds->ARM7Read8(x + 8u);
++            if (track0 >= 32u) continue;
++            const u32 seqBase = nds->ARM7Read32(tracksBase + 0x40u * track0 + 0x24u);
++            u32 crc = 0;
++            if (!ClassifySseq(seqBase, 0, crc)) continue;
++
++            Player& pl = players[p];
++            pl.active = true;
++            pl.paused = (flags & 4u) != 0;
++            pl.isMusic = true;
++            pl.crc = crc;
++            pl.order = ++seqOrder;
++            pl.age = 8;
++            pl.prio = nds->ARM7Read8(x + 4u);
++            pl.volume = nds->ARM7Read8(x + 5u);
++            pl.hasPrio = true;
++            pl.hasVol = true;
++            const s16 fader = static_cast<s16>(nds->ARM7Read16(x + 6u));
++            pl.fader = (fader <= kFaderMute) ? 0 : fader;
++            pl.muted = (fader <= kFaderMute);
++        }
++        dirty = true;
++        ApplyMute(muteBgm);
++    }
++
++    void TickInactiveCheck() noexcept
++    {
++        if (!nds || !driverPlayersAddr) return;
++        if (!ValidPlayersArray(driverPlayersAddr))
++        {
++            driverPlayersAddr = 0;
++            return;
++        }
++        for (u32 p = 0; p < 16; p++)
++        {
++            Player& pl = players[p];
++            if (!pl.active || pl.age < 8) continue;
++            const u8 flags = nds->ARM7Read8(driverPlayersAddr + 0x24u * p);
++            if (!(flags & 1u))
++            {
++                pl.active = false;
++                pl.muted = false;
++                dirty = true;
++            }
++        }
++    }
++
++    int PollStatus(uint32_t* outCrc, int* outActive, int* outStream) noexcept
++    {
++        for (Player& pl : players)
++        {
++            if (pl.active && pl.age < 1000) pl.age++;
++        }
++        if (++checkTick >= 4)
++        {
++            checkTick = 0;
++            TickInactiveCheck();
++        }
++
++        const Player* best = nullptr;
++        for (const Player& pl : players)
++        {
++            if (!pl.active || pl.paused || !pl.isMusic || pl.crc == 0) continue;
++            if (!best || pl.order > best->order) best = &pl;
++        }
++
++        const bool active = best != nullptr;
++        const u32 crc = best ? best->crc : 0u;
++        const bool stream = streamChannels != 0;
++        if (!dirty && crc == lastReportedCrc && active == lastReportedActive && stream == lastReportedStream)
++            return 0;
++
++        lastReportedCrc = crc;
++        lastReportedActive = active;
++        lastReportedStream = stream;
++        dirty = false;
++        if (outCrc) *outCrc = crc;
++        if (outActive) *outActive = active ? 1 : 0;
++        if (outStream) *outStream = stream ? 1 : 0;
++        return 1;
++    }
++};
++
++} // namespace melonDS
++
++#endif // SOULDEW_AUDIO_H

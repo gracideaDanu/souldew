@@ -1660,3 +1660,70 @@ test('DS dsSfx at 1.5x handles silent (all-zero) SFX blocks without crashing and
   assert.ok(oL[BLOCK - 1] > 0.6, `non-zero SFX mixes on top of synth (${oL[BLOCK - 1]})`);
 });
 
+test('DS dsSfx preserves state across silent SFX gaps, clamps peaks to [-1, 1], and avoids double-playing on return to 1x', () => {
+  const m = new TurboMixer(SR, { seconds: 10 });
+  const loopSeq = Uint8Array.from([0xfe, 1, 0, 0xe1, 60, 0, 0x81, 0, 69, 127, 0x7f, 0x94, 6, 0, 0]);
+  const pack = {
+    id: 10,
+    vol: 127,
+    seq: loopSeq,
+    programs: [[{ kind: 'psg', lo: 0, hi: 127, base: 69, a: 127, d: 127, s: 127, r: 127, pan: 64, duty: 3 }]],
+    waves: [],
+  };
+  m.command({ type: 'mode', mode: 'music' });
+  m.command({ type: 'sdat-ready' });
+  m.command({ type: 'song', key: 'm10' });
+  m.command({ type: 'sdat', key: 'm10', pack });
+  m.command({ type: 'ds-sfx', on: true });
+  m.command({ type: 'speed', ratio: 4 });
+
+  const zeros = new Float32Array(BLOCK);
+  const oL = new Float32Array(BLOCK);
+  const oR = new Float32Array(BLOCK);
+  // Warm up fade-in with silent SFX blocks (>1.5 s: longer than silence threshold k.sil).
+  const warmBlocks = Math.round((1.5 * SR) / BLOCK);
+  const songBefore = m.song;
+  let synthEnergy = 0;
+  for (let b = 0; b < warmBlocks; b++) {
+    m.process(zeros, zeros, oL, oR, BLOCK);
+    if (b === warmBlocks - 1) for (let i = 0; i < BLOCK; i++) synthEnergy += oL[i] * oL[i];
+  }
+  assert.equal(m.noStream, false, 'silent DS SFX gaps do not trigger noStream');
+  assert.equal(m.song, songBefore, 'silent DS SFX gaps do not increment song counter');
+  assert.equal(m.playing().src, 'sdat', 'keeps playing synthesized BGM');
+  assert.ok(synthEnergy > 0.01, `synth keeps outputting audio during silent gaps (${synthEnergy})`);
+
+  // Loud SFX (+0.95 and -0.95) summed with active synth must clamp cleanly to [-1, 1].
+  const loudPos = new Float32Array(BLOCK).fill(0.95);
+  const loudNeg = new Float32Array(BLOCK).fill(-0.95);
+  m.process(loudPos, loudPos, oL, oR, BLOCK);
+  assert.ok(oL.every((x) => x <= 1 && x >= -1) && oR.every((x) => x <= 1 && x >= -1), 'positive sum clamps to [-1, 1]');
+  m.process(loudNeg, loudNeg, oL, oR, BLOCK);
+  assert.ok(oL.every((x) => x <= 1 && x >= -1) && oR.every((x) => x <= 1 && x >= -1), 'negative sum clamps to [-1, 1]');
+
+  // Returning to 1x must not double-play inL during the hold window before live fades in.
+  m.command({ type: 'speed', ratio: 1 });
+  assert.ok(m.hold > 0, 'hold window is active on turbo -> 1x edge');
+  const sfxIn = new Float32Array(BLOCK).fill(0.35);
+  const mRef = new TurboMixer(SR, { seconds: 10 });
+  mRef.command({ type: 'mode', mode: 'music' });
+  mRef.command({ type: 'sdat-ready' });
+  mRef.command({ type: 'song', key: 'm10' });
+  mRef.command({ type: 'sdat', key: 'm10', pack });
+  mRef.command({ type: 'ds-sfx', on: false });
+  mRef.command({ type: 'speed', ratio: 4 });
+  for (let b = 0; b < warmBlocks; b++) mRef.process(zeros, zeros, oL, oR, BLOCK);
+  // Advance same 2 blocks + switch to 1x so synth phase matches m.
+  mRef.process(zeros, zeros, oL, oR, BLOCK);
+  mRef.process(zeros, zeros, oL, oR, BLOCK);
+  mRef.command({ type: 'speed', ratio: 1 });
+
+  const refL = new Float32Array(BLOCK);
+  const refR = new Float32Array(BLOCK);
+  m.process(sfxIn, sfxIn, oL, oR, BLOCK);
+  mRef.process(zeros, zeros, refL, refR, BLOCK);
+  let maxDiff = 0;
+  for (let i = 0; i < BLOCK; i++) maxDiff = Math.max(maxDiff, Math.abs(oL[i] - refL[i]));
+  assert.ok(maxDiff < 1e-6, `1x hold window does not mix inL via dsSfx path (maxDiff ${maxDiff})`);
+});
+

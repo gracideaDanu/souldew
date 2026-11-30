@@ -1,0 +1,33 @@
+diff --git a/src/libretro/libretro.cpp b/src/libretro/libretro.cpp
+index b56f23a..67ea3ce 100644
+--- a/src/libretro/libretro.cpp
++++ b/src/libretro/libretro.cpp
+@@ -344,6 +344,28 @@ extern "C" void MelonDsDs::MpStopped() noexcept {
+     MelonDsDs::Core.MpStopped();
+ }
+ 
++// souldew: NitroSDK sound command tracking + BGM-only fader mute for 1x music + sped-up SFX during turbo.
++#include "SouldewAudio.h"
++static melonDS::SouldewAudio souldewAudio;
++
++extern "C" PUBLIC_SYMBOL int souldew_audio_ctrl(int action) {
++    auto *nds = const_cast<melonDS::NDS*>(MelonDsDs::Core.GetConsole());
++    souldewAudio.Attach(nds);
++    if (!nds) return -1;
++    if (action == 0) souldewAudio.ApplyMute(false);
++    else if (action == 1) souldewAudio.ApplyMute(true);
++    else if (action == 2) souldewAudio.RecoverAfterLoad();
++    else if (action == 3) souldewAudio.ResetTracking();
++    return 0;
++}
++
++extern "C" PUBLIC_SYMBOL int souldew_audio_poll(uint32_t *out_crc, int *out_active, int *out_stream) {
++    auto *nds = const_cast<melonDS::NDS*>(MelonDsDs::Core.GetConsole());
++    souldewAudio.Attach(nds);
++    if (!nds) return -1;
++    return souldewAudio.PollStatus(out_crc, out_active, out_stream);
++}
++
+ int DeconstructPacket(u8 *data, u64 *timestamp, const std::optional<MelonDsDs::Packet> &o_p) {
+     if (!o_p.has_value()) {
+         return 0;

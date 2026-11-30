@@ -3023,6 +3023,7 @@
   "play.turboAudio": "Turbo audio",
   "play.turboAudioHint": "What you hear while fast-forwarding. “Music continues” keeps the music at its normal speed and pitch – sound effects stay silent. Where souldew has no music of its own yet (a song not yet heard at normal speed), you hear the sped-up original. “Sped-up original” plays the game’s own sound, faster and higher.",
   "play.turboAudioMusic": "Music continues",
+  "play.turboAudioMusicSfx": "1× music + sped-up SFX (DS)",
   "play.turboAudioMute": "Mute",
   "play.turboAudioOriginal": "Sped-up original",
   "play.turboAudioOriginalHint": "The game’s own sound, sped up with it – music and effects play faster and higher.",

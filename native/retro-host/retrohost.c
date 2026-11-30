@@ -194,11 +194,21 @@ static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch
 // ---- the DS's 3D depth (Shared World: partners hide behind the map – native/common/depth.h) -------------------------
 // souldew's melonDS DS (native/melonds-ds-patch) exports souldew_depth; another core has none and the page gets nothing.
 static int (*core_depth)(int on, int x, int y, int w, int h, uint32_t *out);
+static int (*core_audio_ctrl)(int action);
+static int (*core_audio_poll)(uint32_t *crc, int *active, int *stream);
 static uint32_t ff_audio_mode;
 static struct depth_req depth;
 static int retro_depth(void *ctx, int on, int x, int y, int w, int h, uint32_t *out) {
   (void)ctx;
   return core_depth ? core_depth(on, x, y, w, h, out) : -1;
+}
+
+static void poll_audio_seq(void) {
+  if (!core_audio_poll) return;
+  uint32_t crc = 0;
+  int active = 0, stream = 0;
+  if (core_audio_poll(&crc, &active, &stream) == 1)
+    host_event("{\"event\":\"dsSeq\",\"crc\":%u,\"active\":%s,\"stream\":%s}", crc, active ? "true" : "false", stream ? "true" : "false");
 }
 
 /** The last picture (right after the bytes the page watches – for exactly this picture). */
@@ -510,6 +520,8 @@ int main(int argc, char **argv) {
   SYM(get_memory_size, "retro_get_memory_size");
   core.set_controller_port_device = (void *)dlsym(lib, "retro_set_controller_port_device");
   core_depth = (void *)dlsym(lib, "souldew_depth"); // (souldew's melonDS DS only: the 3D depth for Shared World)
+  core_audio_ctrl = (void *)dlsym(lib, "souldew_audio_ctrl");
+  core_audio_poll = (void *)dlsym(lib, "souldew_audio_poll");
 
   core.set_environment(environment);
   core.set_video_refresh(video_refresh);
@@ -577,6 +589,7 @@ int main(int argc, char **argv) {
     sram_get(&p, &n);
     if (p) sram_known(&sram_w, p, n);
   }
+  if (core_audio_ctrl) core_audio_ctrl(state_ok == 1 ? 2 : 0);
   ram_locate(&rs, locate, NULL);
 
   const double fps = av.timing.fps > 1 ? av.timing.fps : 60.0;
@@ -588,9 +601,11 @@ int main(int argc, char **argv) {
     ram_regions_json(&rs, regions, sizeof regions);
     host_json_escape(name, sizeof name, sys.library_name ? sys.library_name : "?");
     host_json_escape(ver, sizeof ver, sys.library_version ? sys.library_version : "?");
-    host_event("{\"event\":\"loaded\",\"core\":\"%s\",\"version\":\"%s\",\"width\":%u,\"height\":%u,\"fps\":%.4f,\"sampleRate\":%.1f,\"ram\":[%s],\"saveSize\":%zu,\"stateSize\":%zu,\"state\":%s}",
-               name, ver, av.geometry.base_width, av.geometry.base_height, fps, av.timing.sample_rate, regions, sn, core.serialize_size(), state_ok < 0 ? "null" : state_ok ? "true" : "false");
+    host_event("{\"event\":\"loaded\",\"core\":\"%s\",\"version\":\"%s\",\"width\":%u,\"height\":%u,\"fps\":%.4f,\"sampleRate\":%.1f,\"audioMute\":%s,\"ram\":[%s],\"saveSize\":%zu,\"stateSize\":%zu,\"state\":%s}",
+               name, ver, av.geometry.base_width, av.geometry.base_height, fps, av.timing.sample_rate,
+               core_audio_ctrl ? "true" : "false", regions, sn, core.serialize_size(), state_ok < 0 ? "null" : state_ok ? "true" : "false");
   }
+  if (!opt_bench && state_ok == 1) poll_audio_seq();
 
   if (opt_bench) {
     double t0 = host_now(), next = t0;
@@ -640,23 +655,27 @@ int main(int argc, char **argv) {
             speed = isfinite(v) ? (v <= 0 ? 0 : v < 0.05f ? 0.05f : v > 1000.0f ? 1000.0f : v) : v > 0 ? 1000.0f : 1.0f;
           }
           break;
-        case 16: // CMD_AUDIO_MODE (0 = standard resampled, 1 = Dual SPU full 0xFFFF, 2 = Dual SPU SFX-only 0xF001)
+        case CMD_AUDIO_MODE: // (0 = standard resampled, 1 = WSOLA pitch, 2 = DS BGM-muted SFX-only)
           if (c->len >= 4) {
             memcpy(&ff_audio_mode, c->p, 4);
-            ffa_set_pitch(&ffa, ff_audio_mode != 0);
+            ffa_set_pitch(&ffa, ff_audio_mode == 1);
+            if (ff_audio_mode != 2 && core_audio_ctrl) core_audio_ctrl(0);
           }
           break;
         case CMD_SAVE: {
+          if (core_audio_ctrl) core_audio_ctrl(0);
           const size_t n = core.serialize_size();
           uint8_t *b = n ? malloc(n) : NULL;
           if (b && core.serialize(b, n)) host_send(MSG_STATE, b, (uint32_t)n);
           else host_send(MSG_STATE, NULL, 0);
           free(b);
+          if (core_audio_ctrl && ff_audio_mode == 2 && speed > 1.01f) core_audio_ctrl(1);
           break;
         }
         case CMD_LOAD: {
           const bool ok = state_fits(c->len) && core.unserialize(c->p, c->len);
           memmap_dirty = 1;
+          if (ok && core_audio_ctrl) core_audio_ctrl(2), poll_audio_seq();
           host_event("{\"event\":\"stateLoaded\",\"ok\":%s}", ok ? "true" : "false");
           break;
         }
@@ -664,6 +683,7 @@ int main(int argc, char **argv) {
         case CMD_RESET:
           core.reset();
           memmap_dirty = 1;
+          if (core_audio_ctrl) core_audio_ctrl(3), poll_audio_seq();
           break;
         case CMD_WRITE:
           if (c->len > 4 && c->len <= 4 + 65536) {
@@ -689,6 +709,7 @@ int main(int argc, char **argv) {
             if (c->len == n + RTC_FOOTER) rtc_from_footer(c->p + n);
             sram_known(&sram_w, p, n);
           }
+          if (core_audio_ctrl) core_audio_ctrl(3), poll_audio_seq();
           break;
         }
         case CMD_RESYNC: ram_resync(&rs); break;
@@ -710,6 +731,7 @@ int main(int argc, char **argv) {
     if (memmap_dirty) memmap_dirty = 0, ram_locate(&rs, locate, NULL);
     double t = host_now();
     if (speed <= 0.0f) { // paused: the RAM and the save stay current (cheats, a save state's check)
+      if (core_audio_ctrl) core_audio_ctrl(0);
       if (wrote || cadence_every(&cad.last_ram, 0.1, t)) cad.last_ram = t, send_ram();
       if (cadence_every(&cad.last_sram, 0.5, t)) check_sram(false); // a save made right before the pause still settles
       host_sleep(0.01);
@@ -718,11 +740,15 @@ int main(int argc, char **argv) {
       continue;
     }
     const bool turbo = speed > 1.01f;
+    const bool mute_bgm = (ff_audio_mode == 2 && turbo);
+    if (core_audio_ctrl) core_audio_ctrl(mute_bgm ? 1 : 0);
     fastforwarding = turbo;
     // turbo: a picture for the screen about 60 times a second, not one per emulated frame
     want_frame = cadence_picture_due(&cad, turbo, t) || step_left == 1;
     audio_on = 1;
     core.run();
+    if (core_audio_ctrl && mute_bgm) core_audio_ctrl(1);
+    poll_audio_seq();
     frame_no++;
     if (touch_latch > 0) touch_latch--;
     cadence_frame(&cad);

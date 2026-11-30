@@ -128,6 +128,12 @@ struct link_backend {
    * the session frame leave it NULL.
    */
   uint32_t (*frames)(int seat);
+  /**
+   * Optional (the DS, solo mode only): NitroSDK BGM-only muting & sequence CRC polling for 1x music + sped-up SFX
+   * during fast-forward (SouldewAudio.h).
+   */
+  int (*audio_ctrl)(int action);
+  int (*audio_poll)(uint32_t *crc, int *active, int *stream);
 };
 
 extern const struct link_backend link_backend_mgba;

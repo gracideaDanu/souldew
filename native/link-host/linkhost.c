@@ -126,11 +126,20 @@ static struct ram_stream rs;
 static void seat_picture(int seat, struct ram_stream *r, uint32_t frame); // (the picture, after the DS's depth – below)
 static struct cadence cad;
 static float speed = 1.0f;
+static uint32_t ff_audio_mode;
 static uint32_t step_left, until_frame; // STEP: frames still to run; UNTIL: pause at this session frame
 static int view_seat;
 static int state_loaded = -1; // the loaded event's "state": -1 none asked for, 0 refused (booted instead), 1 loaded
 
 static bool linked(void) { return !seats_solo; }
+
+static void poll_audio_seq(void) {
+  if (linked() || !B || !B->audio_poll) return;
+  uint32_t crc = 0;
+  int active = 0, stream = 0;
+  if (B->audio_poll(&crc, &active, &stream) == 1)
+    host_event("{\"event\":\"dsSeq\",\"crc\":%u,\"active\":%s,\"stream\":%s}", crc, active ? "true" : "false", stream ? "true" : "false");
+}
 
 // ---- watching the consoles: each must keep up with the session's frames (a DS console can stop mid-frame for a
 // wireless packet – it must never do so for long; if it does, its player would see a frozen or black game with
@@ -182,9 +191,9 @@ static void send_loaded(void) {
   free(sv);
   const char *st = state_loaded < 0 ? "null" : state_loaded ? "true" : "false";
   host_event("{\"event\":\"loaded\",\"engine\":true,\"mode\":\"%s\",\"core\":\"souldew engine (%s)\",\"system\":\"%s\",\"seats\":%d,\"local\":%d,\"net\":%s,\"delay\":%d,"
-             "\"width\":%u,\"height\":%u,\"fps\":%.4f,\"sampleRate\":%.1f,\"frame\":%u,\"ram\":[%s],\"saveSize\":%zu,\"stateSize\":0,\"state\":%s}",
+             "\"width\":%u,\"height\":%u,\"fps\":%.4f,\"sampleRate\":%.1f,\"audioMute\":%s,\"frame\":%u,\"ram\":[%s],\"saveSize\":%zu,\"stateSize\":0,\"state\":%s}",
              linked() ? "link" : "solo", B->name, B->system(), seats_n, session_local(), session_net() ? "true" : "false", session_delay(), w, h, B->fps(),
-             B->sample_rate ? B->sample_rate() : 0.0, session_frame(), regions, sn, st);
+             B->sample_rate ? B->sample_rate() : 0.0, (!linked() && B->audio_ctrl) ? "true" : "false", session_frame(), regions, sn, st);
 }
 
 /** After the seats were (re-)formed: memory, picture, sound and pacing follow, and the page hears what plays now. */
@@ -270,6 +279,7 @@ static void go_link(uint8_t *p, uint32_t len) {
     return;
   }
   const double t0 = host_now();
+  if (B->audio_ctrl) B->audio_ctrl(0);
   seats_check_sram(session_local(), true); // (the save as it was before the session: souldew has it)
   struct seat_game back = this_game(0);    // (to go on alone with if the session can't start)
   const struct link_backend *was = B;
@@ -330,6 +340,7 @@ static void go_solo(uint8_t *p, uint32_t len) {
   host_log("solo: alone again in %.0f ms", (host_now() - t0) * 1000);
   speed = 1.0f;
   send_loaded();
+  poll_audio_seq();
   seat_picture(view_seat, &rs, session_frame());
 }
 
@@ -347,6 +358,7 @@ static void restart_solo(const uint8_t *save, size_t len) {
   if (!seats_open(backend, 1, &g, 0, true)) host_die("the game didn't start again");
   free(g.rom), free(own);
   seats_formed(0, false, 1);
+  poll_audio_seq();
 }
 
 // ---- commands -----------------------------------------------------------------------------------------------------------
@@ -412,6 +424,13 @@ static bool command(struct host_cmd *c, bool *wrote) {
   case CMD_RESYNC: ram_resync(&rs); break;
   case CMD_WATCH: ram_set_watch(&rs, c->p, c->len); break;
   case CMD_DEPTH: depth_set(&dreq, c->p, c->len, link_depth, (void *)(intptr_t)local); break;
+  case CMD_AUDIO_MODE:
+    if (c->len >= 4) {
+      memcpy(&ff_audio_mode, c->p, 4);
+      avout_set_pitch(ff_audio_mode == 1);
+      if (ff_audio_mode != 2 && !linked() && B->audio_ctrl) B->audio_ctrl(0);
+    }
+    break;
   case CMD_STEP:
     if (c->len >= 4) {
       uint32_t n;
@@ -444,16 +463,19 @@ static bool command(struct host_cmd *c, bool *wrote) {
   case CMD_SAVE:
     if (linked()) session_send_state();
     else {
+      if (B->audio_ctrl) B->audio_ctrl(0);
       void *st = NULL;
       const size_t n = B->export_state(0, &st);
       host_send(MSG_STATE, st, (uint32_t)n);
       free(st);
+      if (B->audio_ctrl && ff_audio_mode == 2 && speed > 1.01f) B->audio_ctrl(1);
     }
     break;
   case CMD_LOAD: {
     const bool ok = linked() ? session_load_state(c->p, c->len) : B->import_state(0, c->p, c->len);
     if (ok) watch_reset();
     ram_locate(&rs, locate, NULL);
+    if (ok && !linked() && B->audio_ctrl) B->audio_ctrl(2), poll_audio_seq();
     host_event("{\"event\":\"stateLoaded\",\"ok\":%s}", ok ? "true" : "false");
     break;
   }
@@ -565,6 +587,7 @@ int main(int argc, char **argv) {
   if (a.bench) bench(&a);
 
   send_loaded();
+  if (!linked() && state_loaded == 1) poll_audio_seq();
   host_start_reader(MAX_CMD_LEN);
   static struct host_cmd cmds[256];
   for (;;) {
@@ -578,6 +601,7 @@ int main(int argc, char **argv) {
     if (quit) break;
     double t = host_now();
     if (speed <= 0.0f) { // paused: the RAM and the save stay current (cheats, a save state's check)
+      if (!linked() && B->audio_ctrl) B->audio_ctrl(0);
       if (wrote || cadence_every(&cad.last_ram, 0.1, t)) cad.last_ram = t, ram_send(&rs);
       if (cadence_every(&cad.last_sram, 0.5, t)) seats_check_sram(session_local(), false);
       host_sleep(0.01);
@@ -592,7 +616,12 @@ int main(int argc, char **argv) {
       avout_idle(host_now());
       continue;
     }
+    const bool turbo_now = speed > 1.01f;
+    const bool mute_bgm = (!linked() && B->audio_ctrl && ff_audio_mode == 2 && turbo_now);
+    if (!linked() && B->audio_ctrl) B->audio_ctrl(mute_bgm ? 1 : 0);
     session_run_frame();
+    if (mute_bgm) B->audio_ctrl(1);
+    if (!linked()) poll_audio_seq();
     cadence_frame(&cad);
     const uint32_t frame = session_frame();
     if (linked() && frame % HASH_EVERY == 0) send_hash(frame);

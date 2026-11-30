@@ -55,6 +55,7 @@ const st = {
   id: null, core: null, ready: false, paused: false, speed: 1, volume: 1, frames: 0, hostFrame: 0, fps: 0, hostSpeed: 0,
   ram: [], ramReady: false, sram: null, bootSave: 'pending', error: null, log: [], ended: false, lr: /left/i.test(q.get('layout') || ''),
   info: null, turboAudio: 'music', switches: [], whole: q.get('px') === 'whole',
+  audioMuteCap: false,
   model: q.get('model') || null, // a Game Boy game's console ('dmg' | 'cgb'): its save states only load into that model
   engine: false, // the souldew engine plays (its loaded event says so): link sessions switch in its own process
   dsLayout: q.get('layout') === 'focus' ? 'focus' : /left/i.test(q.get('layout') || '') ? 'lr' : 'tb',
@@ -462,12 +463,13 @@ layout();
 // worklet hands the ratio to the mixer when the sound plays); the mixer keeps the music going at normal speed (Settings › sound while fast-forwarding), for DS games synthesized from the
 // ROM's own sound archive (lib/sdat-worker.mjs), as in player.html.
 const MAX_SOUND_RATIO = 16; // the host speeds its fast-forward sound up at most this much
-const audio = { ctx: null, node: null, gain: null, key: null, events: [], subs: new Set(), probes: [], exact: false };
+const workletMode = (m) => (m === 'pitch' ? 'plain' : m === 'music-sfx' ? 'music' : m);
+const audio = { ctx: null, node: null, gain: null, key: null, ipcKey: null, ramKey: null, dsStream: false, dsUnknownSeq: false, lastDsSeq: null, events: [], subs: new Set(), probes: [], exact: false };
 function tellAudio(m) {
   audio.node?.port.postMessage(m);
 }
 const audioInit = () => [
-  { type: 'mode', mode: st.turboAudio === 'pitch' ? 'plain' : st.turboAudio },
+  { type: 'mode', mode: workletMode(st.turboAudio) },
   { type: 'paused', paused: st.paused },
   ...(audio.key ? [{ type: 'song', key: audio.key }] : []),
   { type: 'speed', ratio: Math.min(st.speed, MAX_SOUND_RATIO) },
@@ -504,6 +506,11 @@ async function startAudio(rate) {
     audio.node.connect(audio.gain).connect(audio.ctx.destination);
     audio.ctx.resume().catch(() => {});
     for (const m of audioInit()) tellAudio(m); // (the state may have changed while the module loaded)
+    if (sdat.ready) {
+      tellAudio({ type: 'sdat-ready' });
+      sdatSong(audio.key);
+    }
+    syncHostAudioMode();
     setTimeout(startSdat, 2500);
   } catch (e) {
     st.log.push(`audio: ${e.message}`);
@@ -519,15 +526,71 @@ function audioRate(rate) {
   startAudio(rate);
 }
 // DS games: the ROM's sound archive, read in a worker – the mixer synthesizes the song the game plays
-const sdat = { worker: null, ready: false };
+const sdat = { worker: null, ready: false, validIds: new Set(), crcToId: new Map(), failedKeys: new Set() };
 const sdatSong = (key) => {
   const id = /^m(\d+)$/.exec(key || '')?.[1];
   if (sdat.ready && id) sdat.worker.postMessage({ type: 'pack', key, id: Number(id) });
 };
 function syncHostAudioMode() {
-  if (!st.id || st.engine) return;
-  tellAudio({ type: 'ds-sfx', on: false });
-  cmd(CMD.AUDIO_MODE, u32(st.turboAudio === 'pitch' ? 1 : 0));
+  if (!st.id || LINK_SESSION) return;
+  const idMatch = /^m(\d+)$/.exec(audio.key || '');
+  const validSong = !!idMatch && sdat.validIds.has(Number(idMatch[1])) && !sdat.failedKeys.has(audio.key);
+  const dsSfxOn = SYSTEM === 'nds'
+    && st.turboAudio === 'music-sfx'
+    && st.audioMuteCap
+    && sdat.ready
+    && !audio.dsStream
+    && !audio.dsUnknownSeq
+    && validSong;
+  tellAudio({ type: 'ds-sfx', on: dsSfxOn });
+  cmd(CMD.AUDIO_MODE, u32(dsSfxOn ? 2 : st.turboAudio === 'pitch' ? 1 : 0));
+}
+function applyEffectiveSong() {
+  const next = audio.ipcKey || audio.ramKey;
+  if (next !== audio.key) {
+    audio.key = next;
+    if (next) {
+      tellAudio({ type: 'song', key: next });
+      sdatSong(next);
+    }
+  }
+  syncHostAudioMode();
+}
+function clearDsSeq({ resetKey = false } = {}) {
+  audio.ipcKey = null;
+  audio.dsStream = false;
+  audio.dsUnknownSeq = false;
+  audio.lastDsSeq = null;
+  if (resetKey) {
+    audio.ramKey = null;
+    audio.key = null;
+  }
+  applyEffectiveSong();
+}
+function applyDsSeq(ev) {
+  audio.lastDsSeq = ev || null;
+  if (!ev) return;
+  audio.dsStream = !!ev.stream;
+  if (ev.stream) {
+    audio.ipcKey = null;
+    audio.dsUnknownSeq = false;
+  } else if (ev.active && ev.crc) {
+    if (sdat.ready) {
+      const id = sdat.crcToId.get(ev.crc >>> 0);
+      if (id !== undefined) {
+        audio.ipcKey = `m${id}`;
+        audio.dsUnknownSeq = false;
+      } else {
+        audio.ipcKey = null;
+        audio.dsUnknownSeq = true;
+      }
+    }
+  } else if (!ev.active && !ev.crc) {
+    // brief fade/transition or stopped music: clear IPC track so overworld fallback can resume cleanly
+    audio.ipcKey = null;
+    audio.dsUnknownSeq = false;
+  }
+  applyEffectiveSong();
 }
 function startSdat() {
   if (SYSTEM !== 'nds' || sdat.worker || typeof Worker !== 'function' || !q.get('rom')) return;
@@ -544,11 +607,23 @@ function startSdat() {
     const m = e.data || {};
     if (m.type === 'ready') {
       sdat.ready = true;
+      sdat.validIds = new Set(m.valid || []);
+      sdat.crcToId = new Map((m.crcs || []).map(([c, id]) => [c >>> 0, id]));
+      sdat.failedKeys.clear();
       tellAudio({ type: 'sdat-ready' });
-      sdatSong(audio.key);
-      syncHostAudioMode();
+      if (audio.lastDsSeq) applyDsSeq(audio.lastDsSeq);
+      else {
+        sdatSong(audio.key);
+        syncHostAudioMode();
+      }
     } else if (m.type === 'none') st.log.push(`sdat: ${m.why}`);
-    else if (m.type === 'pack' && m.pack) tellAudio({ type: 'sdat', key: m.key, pack: m.pack });
+    else if (m.type === 'pack') {
+      if (m.pack) tellAudio({ type: 'sdat', key: m.key, pack: m.pack });
+      else if (m.key) {
+        sdat.failedKeys.add(m.key);
+        syncHostAudioMode();
+      }
+    }
   };
   const sdatUrl = new URL(`/api/native/sdat?src=${encodeURIComponent(q.get('rom'))}`, location.href).href;
   fetch(sdatUrl, { headers: { 'x-soullink': '1' } })
@@ -667,7 +742,8 @@ function onEvent(p) {
     for (const w of written.splice(0)) w.fn?.(false); // (a new host: the old one's writes get no answer any more)
     st.info = e;
     st.engine = e.engine === true;
-    syncHostAudioMode();
+    st.audioMuteCap = e.audioMute === true && !LINK_SESSION;
+    clearDsSeq();
     if (Number.isInteger(e.local)) st.localSeat = e.local;
     // a mirror for every region the core has (all of it arrives with the first RAM message) – after a switch into or out
     // of a link session the same regions stay as they are until then (the live reader never sees an empty party)
@@ -693,6 +769,7 @@ function onEvent(p) {
     if (Number.isFinite(e.frame)) st.hostFrame = e.frame;
     waiters.stepped.splice(0).forEach((f) => f(e.frame));
   } else if (e.event === 'written') written.shift()?.fn?.(!!e.ok);
+  else if (e.event === 'dsSeq') applyDsSeq(e);
   else if (e.event === 'stateLoaded') waiters.loaded.splice(0).forEach((f) => f(!!e.ok));
   else if (e.event === 'seatState' && !e.size) waiters.seatState.splice(0).forEach((f) => f(null));
   else if (LINK_SESSION && (e.event === 'hash' || e.event === 'wait' || e.event === 'stuck')) post({ type: `emu-link-${e.event}`, ...e });
@@ -1036,6 +1113,7 @@ window.__emu = {
   },
   restart: () => {
     if (LINK_SESSION) return Promise.resolve(false);
+    clearDsSeq({ resetKey: true });
     tellAudio('clear');
     tellAudio({ type: 'cut' });
     return cmd(CMD.RESET);
@@ -1095,6 +1173,9 @@ window.__emu = {
     LINK_SESSION = id;
     st.id = id;
     st.core = 'link';
+    st.audioMuteCap = false;
+    clearDsSeq({ resetKey: true });
+    tellAudio({ type: 'ds-sfx', on: false });
     window.__world?.rewatch(); // (the overlay's WATCH waits for the fast player after the session)
     st.ended = false;
     st.paused = false;
@@ -1184,6 +1265,7 @@ window.__emu = {
   },
   loadState(u8) {
     if (st.ended || LINK_SESSION) return Promise.resolve(false);
+    clearDsSeq({ resetKey: true });
     tellAudio('clear');
     tellAudio({ type: 'cut' });
     // (the play view's bytes come from its own window: not an instanceof here – a view on them, not a copy)
@@ -1215,6 +1297,7 @@ window.__emu = {
     const b = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice();
     st.sram = b;
     st.bootSave = 'loaded';
+    clearDsSeq({ resetKey: true });
     tellAudio('clear');
     tellAudio({ type: 'cut' });
     cmd(CMD.SRAM, b);
@@ -1224,19 +1307,18 @@ window.__emu = {
     if (audio.gain) audio.gain.gain.value = v;
   },
   muted: () => st.volume === 0,
-  /** What plays while fast-forwarding: 'pitch' | 'music' | 'mute' | 'original' | 'plain' (as player.html). */
+  /** What plays while fast-forwarding: 'music-sfx' | 'pitch' | 'music' | 'mute' | 'original' | 'plain' (as player.html). */
   setTurboAudio(mode) {
     st.turboAudio = mode;
-    tellAudio({ type: 'mode', mode: mode === 'pitch' ? 'plain' : mode });
+    tellAudio({ type: 'mode', mode: workletMode(mode) });
     syncHostAudioMode();
   },
   /** The music the game plays now (location.mjs musicKey): the turbo mixer follows it. */
   songKey(key) {
-    if (!key || key === audio.key) return;
-    audio.key = key;
-    tellAudio({ type: 'song', key });
-    sdatSong(key);
-    syncHostAudioMode();
+    const next = key || null;
+    if (next === audio.ramKey) return;
+    audio.ramKey = next;
+    applyEffectiveSong();
   },
   /** The mixer's last state changes (diagnostics). */
   /** Every mixer event from now on (the page keeps them for "Save diagnostics"); returns the unsubscribe. */

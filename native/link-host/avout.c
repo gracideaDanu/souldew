@@ -17,6 +17,8 @@ static size_t snd_cap;    // stereo frames
 
 void avout_reset(double sample_rate) { ffa_init(&ffa, sample_rate); }
 
+void avout_set_pitch(bool on) { ffa_set_pitch(&ffa, on); }
+
 int avout_screen_height(int seat) {
   const uint32_t *px;
   unsigned w, h, stride;

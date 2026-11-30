@@ -44,6 +44,7 @@
 #include <FreeBIOS.h>
 #include <GPU.h>
 #include <GPU3D_Soft.h>
+#include <SouldewAudio.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -120,6 +121,7 @@ int baton = -1;       // which seat runs; -1 = the caller of run_frame
 bool quitting = false;
 bool solo = false;    // one console alone (see the header)
 int lastHost = -1;    // the seat that sent the last CMD frame (LocalMP's LastHostID)
+SouldewAudio souldewAudio;
 
 /** Pick the console that runs next (lock held). Returns -1 when the session frame is over. */
 int pick(int *doneBest = nullptr) {
@@ -310,6 +312,7 @@ void *padRom(void *rom, size_t *len) {
 }
 
 bool d_open(const struct link_open *o) {
+  souldewAudio.Attach(nullptr);
   const int n = o->n;
   if (n < 1 || n > LINK_MAX_SEATS) return false;
   nseats = n;
@@ -375,6 +378,8 @@ bool d_open(const struct link_open *o) {
     s.t = 0;
     s.st = St::Done;
   }
+  souldewAudio.Attach(solo && n == 1 ? seats[0].nds.get() : nullptr);
+  if (solo && n == 1 && o->seats[0].state) souldewAudio.RecoverAfterLoad();
   for (int i = 0; i < n; i++) seats[i].thread = std::thread(seatMain, &seats[i]);
   host_log("ds: %d console(s), FreeBIOS + generated firmware, %s", n, solo ? "JIT" : "interpreter");
   return true;
@@ -389,6 +394,7 @@ void d_close() {
   cv.notify_all();
   for (int i = 0; i < LINK_MAX_SEATS; i++)
     if (seats[i].thread.joinable()) seats[i].thread.join();
+  souldewAudio.Attach(nullptr);
   for (int i = 0; i < LINK_MAX_SEATS; i++) seats[i] = Seat{};
   std::lock_guard<std::mutex> g(lock);
   quitting = false;
@@ -647,10 +653,28 @@ static uint32_t d_frames(int seat) {
   return seat >= 0 && seat < nseats ? seats[seat].frames : 0;
 }
 
+static int d_audio_ctrl(int action) {
+  std::lock_guard<std::mutex> g(lock);
+  if (!solo || nseats != 1 || !seats[0].nds) return -1;
+  souldewAudio.Attach(seats[0].nds.get());
+  if (action == 0) souldewAudio.ApplyMute(false);
+  else if (action == 1) souldewAudio.ApplyMute(true);
+  else if (action == 2) souldewAudio.RecoverAfterLoad();
+  else if (action == 3) souldewAudio.ResetTracking();
+  return 0;
+}
+
+static int d_audio_poll(uint32_t *crc, int *active, int *stream) {
+  std::lock_guard<std::mutex> g(lock);
+  if (!solo || nseats != 1 || !seats[0].nds) return -1;
+  souldewAudio.Attach(seats[0].nds.get());
+  return souldewAudio.PollStatus(crc, active, stream);
+}
+
 extern "C" const struct link_backend link_backend_melonds = {
     "melonds", d_system, d_probe, d_open, d_close, d_set_input, d_run_frame, d_video, d_fps, d_sram, d_hash,
     d_mem, d_read8, d_write8, d_state_size, d_save_state, d_load_state, d_sample_rate, d_audio,
-    nullptr, d_export, d_import, d_depth, d_frames,
+    nullptr, d_export, d_import, d_depth, d_frames, d_audio_ctrl, d_audio_poll,
 };
 
 // ---- melonDS's platform layer (what the core asks of a frontend) ---------------------------------------------------

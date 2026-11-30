@@ -2,18 +2,26 @@
 // the turbo mixer's synthesizer. Messages in: { type: 'rom', url } once, { type: 'pack', key, id } per song,
 // { type: 'reset' } when the mixer was rebuilt. Out: { type: 'ready', seqs } / { type: 'none', why },
 // { type: 'pack', key, pack } – samples the mixer already got are sent as { id } only.
-import { findSdat, parseSdat, songPack } from './sdat.mjs';
+import { findSdat, parseSdat, songPack, sseqCrcMap } from './sdat.mjs';
 
 let sdat = null;
 const cache = new Map(); // decoded samples, per wave archive and index
 let sent = new WeakSet(); // samples the current mixer has
+
+const readyPayload = (s, path) => ({
+  type: 'ready',
+  seqs: s.seqs.length,
+  path,
+  valid: s.seqs.map((e, i) => (e ? i : -1)).filter((i) => i >= 0),
+  crcs: sseqCrcMap(s),
+});
 
 self.onmessage = async (e) => {
   const m = e.data || {};
   try {
     if (m.type === 'sdat-buf') {
       sdat = { ...parseSdat(new Uint8Array(m.buf)), path: 'sdat' };
-      self.postMessage({ type: 'ready', seqs: sdat.seqs.length, path: sdat.path });
+      self.postMessage(readyPayload(sdat, sdat.path));
     } else if (m.type === 'rom' || m.type === 'rom-buf') {
       let rom;
       if (m.type === 'rom-buf') {
@@ -28,7 +36,7 @@ self.onmessage = async (e) => {
       // keep only the archive: the rest of the ROM can go
       const d = found.d.slice();
       sdat = { ...found, d };
-      self.postMessage({ type: 'ready', seqs: sdat.seqs.length, path: found.path });
+      self.postMessage(readyPayload(sdat, found.path));
     } else if (m.type === 'reset') {
       sent = new WeakSet();
     } else if (m.type === 'pack' && sdat) {
