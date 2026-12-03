@@ -644,6 +644,7 @@ const switchLabels = (n) => ({
   shinyClause: msg('rules.shiny', 'Shiny clause: shinies may always be caught and stay unlinked'),
   levelCaps: msg('rules.caps', 'Check level caps'),
   blockExpAtCap: msg('rules.blockExp', 'Block EXP at level cap (Gen 5)'),
+  gen6ExpShare: msg('rules.gen6ExpShare', 'Gen 6–style Exp. Share (Gen 5)'),
   autoAssign: msg('rules.autoAssign', 'Enter new catches automatically'),
   blockUsedCatches: msg('rules.blockUsedCatches', 'Block catches on already-used areas'),
   autoDeath: n > 2 ? msg('rules.autoDeathGroup', 'A linked Pokémon that faints (live) kills its whole group automatically')
