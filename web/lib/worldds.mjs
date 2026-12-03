@@ -10,7 +10,7 @@ import { Track, unpackState, Follower, followerHidden, DIR, chainReaders, rangeR
 import { edgeArrow } from '/shared/together.mjs';
 import {
   dsWorldTable, dsPointers, dsWatchRanges, dsReadFrame, Displayed, billboard, project, dsPlayer, dsDrawable, dsMapKey,
-  dsFacedPartner, dsAvatarSheets, dsAvatarFrame, dsFollowerFrame, findFollowerTable, btxSheet,
+  dsFacedPartner, dsAvatarSheets, dsAvatarFrame, dsFollowerFrame, findFollowerTable, findG3dGlb, btxSheet,
   findIconPalettes, dsMonIcon, measureTint, depthAt, parseDepth, depthMask, depthRects, depthPixel, DS_SCREEN, DS_WIDE_W, DS_TILE,
 } from '/shared/worldds.mjs';
 import { ART, HAND_ART, artSize } from '/lib/worldart.mjs';
@@ -45,7 +45,7 @@ export async function startDs(host, cfg) {
   if (!t || !rom) return none({ code });
   const gfx = await loadGraphics(rom, t).catch((e) => (console.warn('shared world (DS) sprites', e), null));
   if (!gfx?.avatars?.walk?.[0]) return none({ code, why: 'sprites' });
-  return worldDs(host, t, gfx);
+  return worldDs(host, gfx.glb ? { ...t, glb: gfx.glb } : t, gfx);
 }
 
 /**
@@ -64,6 +64,10 @@ async function loadGraphics(rom, t) {
   const avatars = dsAvatarSheets(mm, t.sprites, t.gen === 5 ? 3 : 4);
   let followers = null;
   let icons = null;
+  let glb = 0;
+  if (t.gen === 5) {
+    try { glb = findG3dGlb(ndsArm9(rom).bytes); } catch { /* fall back to entry.world.g3dGlb */ }
+  }
   if (t.followers === 'overworld' || t.icons) {
     const arm9 = ndsArm9(rom).bytes;
     if (t.followers === 'overworld') {
@@ -83,7 +87,7 @@ async function loadGraphics(rom, t) {
     }
     if (!followers && icons) followers = icons;
   }
-  return { avatars, followers, icons };
+  return { avatars, followers, icons, glb };
 }
 
 function worldDs(host, t, gfx) {
@@ -515,10 +519,11 @@ function worldDs(host, t, gfx) {
   }
 
   const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-  const silCache = new Map();
+  const silCache = new WeakMap();
   function silhouette(sheet, facing) {
-    const k = `${sheet.name}:${facing}`;
-    if (!silCache.has(k)) {
+    let byDir = silCache.get(sheet);
+    if (!byDir) silCache.set(sheet, (byDir = new Map()));
+    if (!byDir.has(facing)) {
       const d = { [DIR.N]: 0, [DIR.S]: 1, [DIR.W]: 2, [DIR.E]: 3 }[facing] ?? 1;
       const stride = sheet.stride || 4;
       const idx = sheet.frames.length >= stride * 4 ? Array.from({ length: stride }, (_, i) => d * stride + i) : [Math.min(d, sheet.frames.length - 1)];
@@ -527,9 +532,9 @@ function worldDs(host, t, gfx) {
         const f = sheet.frames[i].rgba;
         for (let p = 3; p < f.length; p += 4) if (f[p]) rgba[p] = 255;
       }
-      silCache.set(k, canvasOf(rgba, sheet.w, sheet.h, false));
+      byDir.set(facing, canvasOf(rgba, sheet.w, sheet.h, false));
     }
-    return silCache.get(k);
+    return byDir.get(facing);
   }
 
   function addFollower(list, slot, f, sheet, lead, h, wide = false) {
@@ -704,7 +709,7 @@ function worldDs(host, t, gfx) {
   return {
     t,
     // (HeartGold/SoulSilver have their own Pokémon walking behind you: souldew draws only your partners')
-    ownFollower: t.followers !== 'overworld',
+    ownFollower: !!gfx.followers && t.followers !== 'overworld',
     setConfig(c) {
       cfg = { ...cfg, ...c, players: c.players || cfg.players, labels: c.labels || cfg.labels, actions: c.actions || cfg.actions };
       ui.prune();
@@ -787,7 +792,7 @@ function worldDs(host, t, gfx) {
       const now = performance.now();
       const me = dsPlayer(t, latest);
       return {
-        supported: true, game: t.id, gen: 4, enabled: cfg.enabled, follow: cfg.follow, lead: cfg.lead, drawable: dsDrawable(shown), perFrame: !!watched?.bytes,
+        supported: true, game: t.id, gen: t.gen, enabled: cfg.enabled, follow: cfg.follow, lead: cfg.lead, drawable: dsDrawable(shown), perFrame: !!watched?.bytes,
         local: me, ownFollower: latest?.follow?.active ? { tx: latest.follow.x >> 4, ty: latest.follow.z >> 4 } : null, shownLocal: dsPlayer(t, shown), map: latest ? dsMapKey(latest) : null, field: latest ? { field: latest.field, task: latest.task, running: latest.running, parent: latest.parent, child: latest.child, fc: latest.fc } : null,
         awayLog, lastA, aPress: { held: aPress.held, at: aPress.at, direct: aPress.direct }, ptr, watching: watched ? { ranges: watched.ranges.length, total: watched.total, bytes: !!watched.bytes } : null,
         followerKind: gfx.followers?.kind || null, drawn: drawnDebug, tint, tintErr, ...ui.debug(),
