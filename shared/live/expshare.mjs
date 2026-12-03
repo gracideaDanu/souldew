@@ -28,8 +28,12 @@ export function findGen5ExpShareHook(read) {
   const blk = read(base, 0x70000);
   if (!blk || blk.length < 0x200) return null;
   for (let o = 12; o + 260 <= blk.length; o += 2) {
-    // Anchor on the 50/50 split: LSR r0, r0, #1 (0x0840); SUB r1, r1, r0 (0x1a09)
+    // Anchor on the 50/50 split: LSR r0, r0, #1 (0x0840); SUB r1, r1, r0 (0x1a09);
+    // followed by STR r1, [sp, #poolImm] (0x91xx: #32/0x9108 in BW1, #40/0x910a in BW2).
     if (u16le(blk, o) !== 0x0840 || u16le(blk, o + 2) !== 0x1a09) continue;
+    const poolStr = u16le(blk, o + 4);
+    if ((poolStr & 0xff00) !== 0x9100) continue;
+    const poolLdr = 0x9800 | (poolStr & 0xff);
 
     // Site 1: CMP r7, #0 (0x2f00); BEQ (0xd0xx) in o-12..o-4
     let beqOff = -1;
@@ -61,20 +65,20 @@ export function findGen5ExpShareHook(read) {
     }
     if (itemBneOff < 0) continue;
 
-    // Site 5: LDR r0, [sp, #40] (0x980a); MOV r1, r6 (0x1c31) in o+80..o+180
+    // Site 5: LDR r0, [sp, #poolImm] (0x9808 in BW1, 0x980a in BW2); MOV r1, r6 (0x1c31) in o+80..o+180
     let divPartOff = -1;
     for (let k = o + 80; k <= o + 180; k += 2) {
-      if (u16le(blk, k) === 0x980a && u16le(blk, k + 2) === 0x1c31) {
+      if (u16le(blk, k) === poolLdr && u16le(blk, k + 2) === 0x1c31) {
         divPartOff = k + 2;
         break;
       }
     }
     if (divPartOff < 0) continue;
 
-    // Site 6: LDR r1, [r5, r6] (0x59a9); LDR r0, [sp, #32] (0x9808); ADD r0, r1, r0 (0x1808); STR r0, [r5, r6] (0x51a8)
+    // Site 6: LDR r1, [r5, r6] (0x59a9); LDR r0, [sp, #partImm] (0x9806 in BW1, 0x9808 in BW2); ADD r0, r1, r0 (0x1808); STR r0, [r5, r6] (0x51a8)
     let addPartOff = -1;
     for (let k = o + 150; k <= o + 260; k += 2) {
-      if (u16le(blk, k) === 0x59a9 && u16le(blk, k + 2) === 0x9808 && u16le(blk, k + 4) === 0x1808 && u16le(blk, k + 6) === 0x51a8) {
+      if (u16le(blk, k) === 0x59a9 && (u16le(blk, k + 2) & 0xff00) === 0x9800 && u16le(blk, k + 4) === 0x1808 && u16le(blk, k + 6) === 0x51a8) {
         addPartOff = k + 4;
         break;
       }

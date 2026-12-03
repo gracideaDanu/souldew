@@ -96,3 +96,47 @@ test('findGen5ExpShareHook, applyGen5ExpShare, idempotency, restore, and disjoin
   assert.equal(mem.u16(base + 0x12a), 0x1c31);
   assert.equal(mem.u16(base + 0x182), 0x1808);
 });
+
+test('findGen5ExpShareHook matches Black/White 1 (ov9/93) layout and restores cleanly', () => {
+  const mem = makeMem();
+  const base = 0x021cb2d4;
+  // Synthetic BtlServer_CalcExp layout matching Black/White 1 ov9/93:
+  const words = [
+    [0x8a, [0x2f00, 0xd026]],             // CMP r7, #0; BEQ +0x26
+    [0x92, [0x0840, 0x1a09, 0x9108, 0x1c39]], // LSR; SUB; STR r1,[sp,#32]; MOV r1,r7
+    [0xc6, [0x28d8, 0xd102]],             // CMP r0, #0xD8; BNE +2
+    [0x118, [0x9808, 0x1c31]],            // LDR r0, [sp,#32]; MOV r1, r6
+    [0x16e, [0x59a9, 0x9806, 0x1808, 0x51a8]], // LDR; LDR r0,[sp,#24]; ADD; STR
+  ];
+  for (const [off, seq] of words) {
+    seq.forEach((w, i) => mem.w16(base + off + i * 2, w));
+  }
+
+  const found = findGen5ExpShareHook(mem.read);
+  assert.ok(found);
+  assert.deepEqual(
+    found.patches.map((p) => p.addr),
+    [0x021cb360, 0x021cb368, 0x021cb36c, 0x021cb39c, 0x021cb3ee, 0x021cb446],
+  );
+
+  const expected = [
+    [base + 0x8c, 0xd026, 0x46c0],
+    [base + 0x94, 0x1a09, 0x46c0],
+    [base + 0x98, 0x1c39, 0x2101],
+    [base + 0xc8, 0xd102, 0x46c0],
+    [base + 0x11a, 0x1c31, 0x2101],
+    [base + 0x172, 0x1808, 0x46c0],
+  ];
+
+  const shareState = {};
+  assert.equal(applyGen5ExpShare(mem, shareState), true);
+  for (const [addr, , patched] of expected) assert.equal(mem.u16(addr), patched);
+
+  // Idempotent re-apply
+  assert.equal(applyGen5ExpShare(mem, shareState), true);
+
+  // Restore original instructions
+  assert.equal(restoreGen5ExpShare(mem, shareState), true);
+  assert.equal(shareState.patches, null);
+  for (const [addr, orig] of expected) assert.equal(mem.u16(addr), orig);
+});
