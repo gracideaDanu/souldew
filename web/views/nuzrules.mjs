@@ -44,6 +44,8 @@ const ruleDefs = () => [
   { key: 'cheats', kind: 'check', section: 'clauses', label: t('nzr.cheatsAll', 'Allow cheats'), hint: t('nz.cheatsHintAll', 'From the play screen’s cheats menu: items into your bag (Rare Candies, Max Repels, Poké Balls, healing items) and money. Pick which ones below. Every use is written to the log.') },
   { key: 'levelCaps', kind: 'choice', section: 'hardcore', label: t('nzr.caps', 'Level caps'), hint: t('nz.capsHint', 'The next boss’s ace level. Strict: going over is a rule break, not a hint.'),
     options: [[false, t('rules.off', 'Off')], ['warn', t('nzr.capsWarn', 'Warn')], ['strict', t('nzr.capsStrict', 'Strict')]] },
+  { key: 'blockExpAtCap', kind: 'check', section: 'hardcore', when: (v) => !!v.levelCaps, label: t('nzr.blockExp', 'Block EXP at level cap (Gen 5)'),
+    hint: t('nz.blockExpHint', 'Stops Pokémon in Black / White / Black 2 / White 2 from gaining EXP once they reach the level cap.') },
   { key: 'noBattleItems', kind: 'check', section: 'hardcore', honour: true, label: t('nzr.noItems', 'No items in battle'), hint: t('nz.noItemsHint', 'Poké Balls and held items are fine.') },
   { key: 'setMode', kind: 'check', section: 'hardcore', honour: true, label: t('nzr.setMode', '“Set” battle style'), hint: t('nz.setModeHint', 'Battle style “Set” in the game options: no free switch after a knockout.') },
 ];
@@ -320,6 +322,8 @@ export function SoulLinkRules({ value: r, onChange, players: n = 2, variant = 'b
       variant === 'wizard' ? (n > 2 ? t('rules.failHintGroup', 'Fled or knocked out: the others’ Pokémon from that area may not be used either.') : t('rules.failHint', 'Fled or knocked out: your partner’s Pokémon from that area may not be used either.')) : null),
     check('shinyClause', t('rules.shiny', 'Shiny clause: shinies may always be caught and stay unlinked')),
     check('levelCaps', t('rules.caps', 'Check level caps'), variant === 'wizard' ? t('rules.capsHint', 'Warns when a Pokémon is above the next boss’s ace level.') : null),
+    r.levelCaps && check('blockExpAtCap', t('rules.blockExp', 'Block EXP at level cap (Gen 5)'),
+      variant === 'wizard' ? t('rules.blockExpHint', 'Stops Pokémon in Black / White / Black 2 / White 2 from gaining EXP once they reach the level cap.') : null),
     html`<div class="stack-s"><${RuleCheck} checked=${r.cheats} onChange=${(v) => set(cheatsSwitch(r, v))} disabled=${disabled} label=${t('rules.cheatsAll', 'Allow cheats')} hint=${n > 2
       ? t('rules.cheatsHintGroupAll', 'From the play screen’s cheats menu: items into the bag and money – pick which ones. Every use shows up in the log for all of you.')
       : t('rules.cheatsHintAll', 'From the play screen’s cheats menu: items into the bag and money – pick which ones. Every use shows up in the log for both of you.')} />
@@ -327,7 +331,7 @@ export function SoulLinkRules({ value: r, onChange, players: n = 2, variant = 'b
     check('saveImports', t('rules.saveImports', 'Allow importing a save file'), n > 2
       ? t('rules.saveImportsHintGroup', 'For a lost or old save: load a .sav into your game. It shows up in the log for all of you, and what the save brings along doesn’t count – no catches, badges or trophies from it.')
       : t('rules.saveImportsHint', 'For a lost or old save: load a .sav into your game. It shows up in the log for both of you, and what the save brings along doesn’t count – no catches, badges or trophies from it.')),
-  ];
+  ].filter(Boolean);
   const typeRule = html`<${Choice} label=${t('rules.type', 'Type rule')} value=${r.typeClause} onChange=${(v) => set({ typeClause: v })} options=${typeOptions(n)} disabled=${disabled} />`;
   const dupes = html`<${Choice} label=${t('rules.dupes', 'Dupes clause')} value=${r.dupes} onChange=${(v) => set({ dupes: v })} options=${dupesOptions(n)} disabled=${disabled} />`;
   const missed = r.dupes !== 'off' && html`<${MissedDupesRule} value=${r.missedDupes} onChange=${(v) => set({ missedDupes: v })} disabled=${disabled} />`;

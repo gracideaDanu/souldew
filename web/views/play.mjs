@@ -11,6 +11,7 @@ import { gameById, gameTitle, speciesName, hackById, itemName, moveName } from '
 import { players as getPlayers, live, othersOf, runMode, runSection, runStateId, isTogether, missedQuestion, openAreas, markMissed, locationChoices, areaForCatch, genOfRun, profileOf, rules as getRules, logCheat, logWagerPaid, slotsOf, levelCap, pairState, areaName, dupeOf, areaForPlace, encounter, beforeBalls, wildBattleVerdict, blockedCatchFromInbox, deadPartyTargets, WILD_CATCH_WINDOW } from '../lib/run.mjs';
 import { findEntry, readLiveParty, readLiveBattle, playerBattle, withBattleHp, confirmFaints, inBattleFlag, LiveTables, expandedEntry } from '/shared/live/parse.mjs';
 import { autoBoxSupported, autoBoxPlan, autoBoxMon, AUTO_BOX_SETTLE_MS } from '/shared/live/autobox.mjs';
+import { expCapSupported, applyGen5BattleExpCap, restoreGen5BattleExpCap, clampGen5PartyExp } from '/shared/live/expcap.mjs';
 import { deadPartyMode } from '/shared/rules.mjs';
 import { applyCheat, cheatsFor, cheatBlock, cheatAllowed, bagLayoutKey, CHEATS, readBalls, locateCtrBag } from '/shared/live/cheats.mjs';
 import { CheatMenu, cheatConfirmText, cheatDoneText, cheatFailText } from './cheatmenu.mjs';
@@ -472,6 +473,8 @@ export function GameSession({ session, mode }) {
   const autoBoxTriesRef = useRef(new Map());
   const autoBoxModeRef = useRef('off');
   const autoBoxTimerRef = useRef(null);
+  const expHookRef = useRef({});
+  const expClampBusyRef = useRef(false);
   const lastPartyLenRef = useRef(0);
   const monKeys = useRef(null);
   const missedTr = useRef(null);
@@ -1191,6 +1194,8 @@ export function GameSession({ session, mode }) {
       autoBoxSkippedRef.current.clear();
       autoBoxTriesRef.current.clear();
       autoBoxModeRef.current = 'off';
+      expHookRef.current = {};
+      expClampBusyRef.current = false;
       lastPartyLenRef.current = 0;
       setAutoBoxUndo(null);
       setCatchGuard(null);
@@ -1502,6 +1507,24 @@ export function GameSession({ session, mode }) {
                   }
                 }
               }
+              // Gen 5 hard level cap: block EXP in battle via overlay hook, and clamp excess EXP out of battle
+              const rulesNow = isRun && ctx?.doc && ctx.manifest ? getRules(ctx.doc, ctx.manifest) : null;
+              const blockExpOn = !!rulesNow?.levelCaps && !!rulesNow?.blockExpAtCap && !ctx.doc.get('run:status', null)
+                && !target.link && !linkedGame && expCapSupported(ent);
+              const capVal = blockExpOn && ctx.me ? (levelCap(ctx.doc, ctx.manifest, ctx.me).cap || 0) : 0;
+              if (blockExpOn && capVal >= 1 && capVal < 100) {
+                if (inBattleNow) {
+                  applyGen5BattleExpCap({ read: e.read, write: e.write }, capVal, expHookRef.current);
+                } else if (!expClampBusyRef.current && !autoBoxBusyRef.current && (!battleEndedAt || now - battleEndedAt >= AUTO_BOX_SETTLE_MS)) {
+                  expClampBusyRef.current = true;
+                  const fast = typeof e.fresh === 'function' && typeof e.writeChecked === 'function';
+                  clampGen5PartyExp(ent, { read: e.read, write: fast ? e.writeChecked : e.write, ...(fast ? { fresh: e.fresh } : {}) }, state, TT, capVal)
+                    .catch(() => {})
+                    .finally(() => { expClampBusyRef.current = false; });
+                }
+              } else if (expHookRef.current.site) {
+                restoreGen5BattleExpCap({ read: e.read, write: e.write }, expHookRef.current);
+              }
               // the first Poké Balls in the bag start the run's rules for this player (outside battles: the bag is
               // the game's own then; every 3 s – a few bytes, or a bag block on the 3DS)
               const bw = ballsRef.current;
@@ -1534,6 +1557,8 @@ export function GameSession({ session, mode }) {
       autoBoxSkippedRef.current.clear();
       autoBoxTriesRef.current.clear();
       autoBoxModeRef.current = 'off';
+      expHookRef.current = {};
+      expClampBusyRef.current = false;
       setAutoBoxUndo(null);
       setCatchGuard(null);
       offLast?.();

@@ -11,6 +11,7 @@ export const DEFAULT_RULES = {
   gifts: 'area', // 'area' (a gift is that area's encounter) | 'free' | 'banned' – older docs say giftsCount: true/false
   giftsCount: true,
   levelCaps: true,
+  blockExpAtCap: false,
   failKillsPair: true,
   autoAssign: true,
   blockUsedCatches: false,
@@ -103,6 +104,7 @@ const CLASSIC = {
   statics: 'area', // 'area' | 'free' | 'banned'
   nicknames: false,
   levelCaps: false, // false | 'warn' | 'strict'
+  blockExpAtCap: false,
   noBattleItems: false,
   setMode: false,
   centerLimit: 0, // Pokémon Center visits per badge, 0 = no limit (counted by hand)
@@ -120,7 +122,7 @@ export const NUZLOCKE_RULES = { ...CLASSIC, autoAssign: true, blockUsedCatches: 
 // turn on deaths, encounters, caps or a run that fails).
 export const TOGETHER_RULE_KEYS = ['linkTrades', 'linkBattles', 'linkWagers', 'linkWagerCap', 'raids', 'itemGifts', 'cheats', 'cheatSet', 'typeHelp'];
 export const TOGETHER_FIXED = {
-  typeClause: 'off', dupes: 'off', missedDupes: false, shinyClause: false, gifts: 'free', giftsCount: false, levelCaps: false,
+  typeClause: 'off', dupes: 'off', missedDupes: false, shinyClause: false, gifts: 'free', giftsCount: false, levelCaps: false, blockExpAtCap: false,
   failKillsPair: false, autoAssign: false, blockUsedCatches: false, autoDeath: false, autoBoxDead: 'off', lives: 0, livesPool: 'shared', startAtBalls: false,
   // a link battle or a raid is just for fun: nothing that goes down there "dies" – nothing ever does in this mode
   linkBattleDeaths: false, raidDeaths: false,
