@@ -2346,7 +2346,7 @@ ${!target.link && html`          ${btn(paused ? 'resume' : 'pause', t('keys.paus
               <label class="turbo-audio" title=${t('play.turboAudioHint', 'What you hear while fast-forwarding. “Music continues” keeps the music at its normal speed and pitch – sound effects stay silent. Where souldew has no music of its own yet (a song not yet heard at normal speed), you hear the sped-up original. “Sped-up original” plays the game’s own sound, faster and higher.')}>
                 <span class="tiny">${t('play.turboAudio', 'Turbo audio')}</span>
                 <select value=${turboAudio} onChange=${(e) => actions.turboAudio(e.target.value)}>
-                  <option value="music-sfx">${t('play.turboAudioMusicSfx', '1× music + sped-up SFX (DS)')}</option>
+                  <option value="music-sfx">${t('play.turboAudioMusicSfx', '1× music + SFX (DS)')}</option>
                   <option value="pitch">${t('play.turboAudioPitch', 'Normal pitch + SFX')}</option>
                   <option value="music">${t('play.turboAudioMusic', 'Music continues')}</option>
                   <option value="mute">${t('play.turboAudioMute', 'Mute')}</option>

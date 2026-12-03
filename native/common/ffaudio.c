@@ -84,17 +84,24 @@ static void ws_frame(struct ff_audio *fa, const int16_t *s, size_t frames, doubl
     int hi = base + WS_SEARCH;
     if (lo < 0) lo = 0;
     if (hi > max_off) hi = max_off;
-    int best = lo;
-    double best_c = -1e30;
-    for (int off = lo; off <= hi; off += 2) {
-      double c = 0;
-      const int16_t *p = ws.buf + off * 2;
-      for (int j = 0; j < 256; j += 2) {
-        double a = (double)ws.prev[j * 2] + (double)ws.prev[j * 2 + 1];
-        double b = (double)p[j * 2] + (double)p[j * 2 + 1];
-        c += a * b;
+    int best = base < lo ? lo : base > hi ? hi : base;
+    int prev_nz = 0;
+    for (int j = 0; j < 256; j += 2) {
+      if (ws.prev[j * 2] | ws.prev[j * 2 + 1]) { prev_nz = 1; break; }
+    }
+    if (prev_nz) {
+      best = lo;
+      double best_c = -1e30;
+      for (int off = lo; off <= hi; off += 2) {
+        double c = 0;
+        const int16_t *p = ws.buf + off * 2;
+        for (int j = 0; j < 256; j += 2) {
+          double a = (double)ws.prev[j * 2] + (double)ws.prev[j * 2 + 1];
+          double b = (double)p[j * 2] + (double)p[j * 2 + 1];
+          c += a * b;
+        }
+        if (c > best_c) { best_c = c; best = off; }
       }
-      if (c > best_c) { best_c = c; best = off; }
     }
     const int16_t *cur = ws.buf + best * 2;
     for (int i = 0; i < WS_HOP; i++) {
@@ -118,7 +125,7 @@ static void ws_frame(struct ff_audio *fa, const int16_t *s, size_t frames, doubl
 
 void ffa_init(struct ff_audio *fa, double sample_rate) {
   bool keep = fa->pitch_keep;
-  *fa = (struct ff_audio){.rate = sample_rate > 0 ? sample_rate : 32768, .k = 1, .pitch_keep = keep};
+  *fa = (struct ff_audio){.rate = sample_rate > 0 ? sample_rate : 32768, .k = 1, .pitch_keep = keep, .active_pitch = keep};
   ff_reset(1);
   ws_reset();
 }
@@ -132,7 +139,7 @@ void ffa_set_pitch(struct ff_audio *fa, bool on) {
 void ffa_rate(struct ff_audio *fa, double rate) {
   if (rate <= 0 || (rate > fa->rate - 0.5 && rate < fa->rate + 0.5)) return;
   bool keep = fa->pitch_keep;
-  *fa = (struct ff_audio){.rate = rate, .k = 1, .last = fa->last, .pitch_keep = keep};
+  *fa = (struct ff_audio){.rate = rate, .k = 1, .last = fa->last, .pitch_keep = keep, .active_pitch = keep};
   ff_reset(1); // (a turbo still on starts afresh with the next frame)
   ws_reset();
   host_event("{\"event\":\"audioRate\",\"sampleRate\":%.1f}", rate);
@@ -141,9 +148,15 @@ void ffa_rate(struct ff_audio *fa, double rate) {
 void ffa_frame(struct ff_audio *fa, const int16_t *s, size_t frames, bool turbo, double asked, double now) {
   if (turbo != fa->turbo) { // a fresh start for the sped-up sound: the asked-for speed until it is measured
     fa->turbo = turbo;
+    fa->active_pitch = fa->pitch_keep;
     ff_reset(turbo ? (asked > FF_MAXK ? FF_MAXK : asked < 1 ? 1 : asked) : 1);
     ws_reset();
     if (turbo && !fa->pitch_keep) send_event("{\"event\":\"ffrate\",\"k\":%.4f}", ff.k);
+  } else if (turbo && fa->pitch_keep != fa->active_pitch) {
+    fa->active_pitch = fa->pitch_keep;
+    ff_reset(asked > FF_MAXK ? FF_MAXK : asked < 1 ? 1 : asked);
+    ws_reset();
+    if (!fa->pitch_keep) send_event("{\"event\":\"ffrate\",\"k\":%.4f}", ff.k);
   } else if (turbo && !fa->pitch_keep && ff.kin > asked) {
     ff.kin = asked < 1 ? 1 : asked; // a slower step: the game won't go faster than asked (a faster one: measured as it comes)
   }

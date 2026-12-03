@@ -21,6 +21,7 @@ struct ff_audio {
   double last;     // when the last frame's sound came (host_now())
   bool turbo;
   bool pitch_keep; // true: WSOLA normal-pitch + SFX fast-forward audio
+  bool active_pitch; // pitch_keep in effect for the current fast-forward stretch
   double k;        // the ratio in use while fast-forwarding (1 otherwise) – for the stats event
   uint32_t holes;  // times the fast-forward queue ran dry (diagnostics: the stats event's ffHoles)
 };
