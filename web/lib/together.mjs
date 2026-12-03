@@ -485,9 +485,9 @@ export function gameWhy({ entry, read, live = false, inBattle = false, link = fa
   if (link) return 'link';
   if (!live || !entry) return 'waiting';
   if (inBattle) return 'battle';
-  if (!worldTables.has(entry)) worldTables.set(entry, (entry.gen === 4 ? dsWorldTable(entry) : worldTable(entry)) || null);
+  if (!worldTables.has(entry)) worldTables.set(entry, ((entry.gen === 4 || entry.gen === 5) ? dsWorldTable(entry) : worldTable(entry)) || null);
   const t = worldTables.get(entry);
-  if (t?.gen === 4) {
+  if (t?.gen === 4 || t?.gen === 5) {
     // (the DS: the field runs, nothing on top of it, no script or warp holding the player)
     const ptr = read ? dsPointers(t, read) : null;
     const r = ptr ? dsReadFrame(t, read, ptr) : null;

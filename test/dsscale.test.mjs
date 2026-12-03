@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { validDsScale, validGfxLook, validDsTouchMode, hostArgs, findSdatRange } from '../server/lib/native.mjs';
 import { dsWideAddr, applyDsWideRam, RATIO_4_3, RATIO_16_9 } from '../web/lib/dswide.mjs';
-import { dsWorldTable, dsPointers, dsWatchRanges, dsReadFrame, Displayed, dsPlayer, dsDrawable } from '../shared/worldds.mjs';
+import { dsWorldTable, dsPointers, dsWatchRanges, dsReadFrame, Displayed, dsPlayer, dsDrawable, DS_FAMILIES, findG3dGlb } from '../shared/worldds.mjs';
+import { FAMILIES } from '../shared/world.mjs';
 import { linkWith } from '../shared/playtogether.mjs';
 
 test('validDsScale accepts 1..4, 6 and defaults invalid values to 1', () => {
@@ -161,4 +162,135 @@ test('Gen 5 Displayed delays geometry by frameLag frames and catches up when sto
   assert.equal(d.feed({ fc: null, C: [18] }, 105).C[0], 16);
   assert.equal(d.feed({ fc: null, C: [18] }, 106).C[0], 18); // caught up after stopping
   assert.equal(d.feed({ fc: null, C: [40] }, 120).C[0], 40); // fast-forward jump snaps rather than serving stale f=106
+});
+
+test('Gen 5 Black/White 1 Shared World table, heap-scanned MMDL reader, objCodes, indoor 30fps filter, and findG3dGlb', () => {
+  const b1 = { id: 'pokemon-black', root: 'pokemon-black', gen: 5, system: 'nds' };
+  const w1 = { id: 'pokemon-white', root: 'pokemon-white', gen: 5, system: 'nds' };
+  const b2 = { id: 'pokemon-black-2', root: 'pokemon-black-2', gen: 5, system: 'nds' };
+  assert.equal(linkWith(b1, b1).world, true);
+  assert.equal(linkWith(b1, w1).world, true);
+  assert.deepEqual(linkWith(b1, b2), { trade: true, battle: true, world: false, why: null });
+
+  const addresses = JSON.parse(readFileSync(new URL('../shared/data/addresses.json', import.meta.url), 'utf8'));
+  const entry = (id) => addresses.games.find((g) => g.id === id);
+  const tB = dsWorldTable(entry('black_us'));
+  const tW = dsWorldTable(entry('white_us'));
+  const tW2 = dsWorldTable(entry('white2_us'));
+  assert.equal(tB.fam, 23);
+  assert.equal(DS_FAMILIES.bw, FAMILIES.bw);
+  assert.equal(tB.zoneAddr, 0x022592B2);
+  assert.equal(tB.overworldVal, 0x2800);
+  assert.equal(tB.mmodel, 'a/0/4/9');
+  assert.deepEqual(tB.sprites.walk, [6, 9]);
+  assert.equal(tW.fam, 23);
+  assert.equal(tW.zoneAddr, 0x022592D2);
+  assert.equal(tW.overworldVal, 0xF841);
+  assert.equal(tW2.inBattleAddr, 0x021B5178);
+  assert.equal(tW2.overworldVal, 0xFAE3);
+
+  const ram = new Uint8Array(0x400000);
+  const dv = new DataView(ram.buffer);
+  const w32 = (a, v) => dv.setUint32(a - 0x02000000, v >>> 0, true);
+  const w16 = (a, v) => dv.setUint16(a - 0x02000000, v & 0xffff, true);
+  w16(0x022592B2, 389); // Nuvema Town
+  w16(0x021D0798, 0x2800);
+  w32(0x02148B4C + 8 + 0, Math.round(2.0657 * 4096));
+  w32(0x02148B4C + 8 + 20, Math.round(2.7539 * 4096));
+  w32(0x02148B4C + 8 + 44, -4096);
+  // Real indoor/outdoor rotated camera in C (+0x44 in g+8..0x7c => 0x02148B4C + 0x4C)
+  w32(0x02148B4C + 0x4C + 0, 4096);
+  w32(0x02148B4C + 0x4C + 16, Math.round(0.6074 * 4096));
+  w32(0x02148B4C + 0x4C + 20, Math.round(0.7942 * 4096));
+  w32(0x02148B4C + 0x4C + 28, Math.round(-0.7942 * 4096));
+  w32(0x02148B4C + 0x4C + 32, Math.round(0.6074 * 4096));
+  w32(0x02148B4C + 0x4C + 36, -12520 * 4096);
+  w32(0x02148B4C + 0x4C + 40, Math.round(9521.5 * 4096));
+  w32(0x02148B4C + 0x4C + 44, Math.round(-7521.2 * 4096));
+
+  // Uninitialized false-positive MMDL with zero objCode (must be skipped!)
+  const bogus = 0x02240100;
+  w32(bogus + 0x00, 1);
+  w32(bogus + 0x08, 0xff);
+  w32(bogus + 0x0c, 0);
+  // Real player MMDL found by heap scan
+  const mmdl = 0x022526E4;
+  w32(mmdl + 0x00, 0x23);
+  w32(mmdl + 0x08, 0xff);
+  w32(mmdl + 0x0c, 1); // Hilbert walk
+  w16(mmdl + 0x18, 1); // South
+  w16(mmdl + 0x3c, 782);
+  w16(mmdl + 0x3e, 0);
+  w16(mmdl + 0x40, 749);
+  w32(mmdl + 0x44, 12520 * 4096);
+  w32(mmdl + 0x48, 0);
+  w32(mmdl + 0x4c, 11992 * 4096);
+
+  const read = (a, n) => ram.subarray(a - 0x02000000, a - 0x02000000 + n);
+  const ptr = dsPointers(tB, read);
+  assert.deepEqual(ptr, { obj: mmdl, zoneAddr: 0x022592B2 });
+  const ranges = dsWatchRanges(tB, ptr);
+  assert.equal(ranges.length, 4);
+  assert.ok(ranges.reduce((n, x) => n + x[1], 0) <= 512);
+
+  for (const [objCode, wantGender, wantKind] of [
+    [1, 0, 'walk'], [2, 0, 'bike'], [3, 0, 'surf'],
+    [4, 1, 'walk'], [5, 1, 'bike'], [6, 1, 'surf'], [0x8b, 1, 'walk'],
+  ]) {
+    w32(mmdl + 0x0c, objCode);
+    const fr = dsReadFrame(tB, read, ptr);
+    assert.equal(fr.camValid, true);
+    assert.equal(dsDrawable(fr), true);
+    const pl = dsPlayer(tB, fr);
+    assert.equal(pl.map, 389);
+    assert.equal(pl.gender, wantGender, `objCode ${objCode} gender`);
+    assert.equal(pl.kind, wantKind, `objCode ${objCode} kind`);
+  }
+
+  // Battle flag hides partners
+  w16(0x021D0798, 0x2100);
+  assert.equal(dsDrawable(dsReadFrame(tB, read, ptr)), false);
+  w16(0x021D0798, 0x2800);
+
+  // Identity camera matrix sets camValid: false without dropping single-frame running
+  w32(0x02148B4C + 0x4C + 16, 4096);
+  w32(0x02148B4C + 0x4C + 20, 0);
+  w32(0x02148B4C + 0x4C + 28, 0);
+  w32(0x02148B4C + 0x4C + 32, 4096);
+  w32(0x02148B4C + 0x4C + 36, 0);
+  w32(0x02148B4C + 0x4C + 40, 0);
+  w32(0x02148B4C + 0x4C + 44, -128 * 4096);
+  const badRead = dsReadFrame(tB, read, ptr);
+  assert.equal(badRead.camValid, false);
+  assert.equal(badRead.running, 1);
+
+  // Displayed ignores alternating camValid: false (30fps interiors), suppresses after 4 in a row (2D submenus), recovers immediately
+  const disp = new Displayed({ frameLag: 2 });
+  const good = (v) => ({ fc: null, camValid: true, running: 1, C: [v] });
+  const bad = { fc: null, camValid: false, running: 1, C: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -128] };
+  assert.equal(disp.feed(good(10), 10).C[0], 10);
+  assert.equal(disp.feed(bad, 11).C[0], 10);
+  assert.equal(disp.feed(good(12), 12).C[0], 10);
+  assert.equal(disp.feed(bad, 13).C[0], 10); // target=11 -> latest valid <= 11 is f=10 (no identity!)
+  assert.equal(disp.feed(good(14), 14).C[0], 12); // target=12 -> f=12
+  assert.equal(disp.feed(bad, 15).C[0], 12);
+  assert.equal(disp.feed(bad, 16).C[0], 14);
+  assert.equal(disp.feed(bad, 17).C[0], 14);
+  assert.equal(disp.feed(bad, 18).running, 0); // 4 consecutive bad frames -> hide in 2D submenu
+  assert.equal(disp.shown.running, 0);
+  const back = disp.feed(good(16), 19);
+  assert.equal(back.running, 1);
+  assert.equal(back.C[0], 16);
+
+  // findG3dGlb detects NNS_G3dGlb from NNS_G3dGlbFlush literal pool signature
+  const arm9 = new Uint8Array(64);
+  const adv = new DataView(arm9.buffer);
+  adv.setUint32(16, 0x17101610, true);
+  adv.setUint32(20, 0x02148B4C, true);
+  adv.setUint32(24, 0x32323232, true);
+  adv.setUint32(28, 0x60293130, true);
+  assert.equal(findG3dGlb(arm9), 0x02148B4C);
+  adv.setUint32(20, 0x08000000, true); // outside Main RAM
+  assert.equal(findG3dGlb(arm9), 0);
+  assert.equal(findG3dGlb(new Uint8Array(32)), 0);
 });

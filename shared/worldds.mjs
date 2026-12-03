@@ -31,7 +31,7 @@ export const DS_TILE = 16;
 export const DS_SCREEN = { w: 256, h: 192 };
 export const DS_WIDE_W = 342;
 /** Game families whose maps share ids and coordinates: Diamond, Pearl and Platinum (map headers 0–558 are the same). */
-export const DS_FAMILIES = { dppt: 21, hgss: 22, bw2: 24 };
+export const DS_FAMILIES = { dppt: 21, hgss: 22, bw: 23, bw2: 24 };
 
 // Gen 4 facing (DIR_NORTH 0, SOUTH 1, WEST 2, EAST 3) → the wire's (shared/world.mjs DIR)
 const FACING = [DIR.N, DIR.S, DIR.W, DIR.E];
@@ -46,18 +46,25 @@ const KIND = { 0: 'walk', 1: 'bike', 2: 'surf' };
 export function dsWorldTable(entry) {
   const w = entry?.world;
   if (!w || !w.g3dGlb) return null;
-  if (entry.gen === 5 && w.mainPtr && w.mmdlPtr) {
+  if (entry.gen === 5 && (w.zoneAddr || (w.mainPtr && w.zoneOffset !== undefined))) {
+    const oc = w.objCodes;
     return {
       gen: 5,
       id: entry.id,
       family: w.family,
       fam: DS_FAMILIES[w.family] || 0,
       glb: hex(w.g3dGlb),
-      mainPtr: hex(w.mainPtr),
-      zoneOffset: hex(w.zoneOffset),
-      mmdlPtr: hex(w.mmdlPtr),
+      zoneAddr: w.zoneAddr ? hex(w.zoneAddr) : 0,
+      mainPtr: w.mainPtr ? hex(w.mainPtr) : 0,
+      zoneOffset: w.zoneOffset ? hex(w.zoneOffset) : 0,
+      mmdlPtr: w.mmdlPtr ? hex(w.mmdlPtr) : 0,
       inBattleAddr: hex(w.inBattleAddr),
       overworldVal: hex(w.overworldVal || '0x2800'),
+      objCodes: oc ? {
+        female: new Set((oc.female || []).map(hex)),
+        bike: new Set((oc.bike || []).map(hex)),
+        surf: new Set((oc.surf || []).map(hex)),
+      } : null,
       mmodel: w.mmodel,
       sprites: w.sprites,
       followers: w.followers || 'none',
@@ -97,27 +104,34 @@ export function dsWorldTable(entry) {
  */
 export function dsPointers(t, read) {
   if (t.gen === 5) {
-    const p = read(t.mainPtr, 4);
-    if (!ok(p, 4)) return null;
-    const p24 = u32(p, 0);
-    if (!inRam(p24)) return null;
-    const zoneAddr = 0x02000000 + (p24 & 0xffffff) + t.zoneOffset;
+    let zoneAddr = t.zoneAddr || 0;
+    if (!zoneAddr) {
+      const p = t.mainPtr ? read(t.mainPtr, 4) : null;
+      if (!ok(p, 4)) return null;
+      const p24 = u32(p, 0);
+      if (!inRam(p24)) return null;
+      zoneAddr = 0x02000000 + (p24 & 0xffffff) + t.zoneOffset;
+    }
+    const validMmdl = (b, o = 0) => {
+      if (u32(b, o + 8) !== 0xff || !(u32(b, o) & 1) || u16(b, o + 0x18) > 3) return false;
+      const code = u32(b, o + 0x0c);
+      if (!code || code >= 0x400) return false;
+      return Math.abs(s16(b, o + 0x3c) * 16 + 8 - fx(b, o + 0x44)) <= 32 &&
+        Math.abs(s16(b, o + 0x40) * 16 + 8 - fx(b, o + 0x4c)) <= 32;
+    };
     const okMmdl = (addr) => {
       if (!inRam(addr)) return false;
       const b = read(addr, 0x54);
-      if (!ok(b, 0x54) || u32(b, 8) !== 0xff || !(u32(b, 0) & 1) || u16(b, 0x18) > 3) return false;
-      return Math.abs(s16(b, 0x3c) * 16 + 8 - fx(b, 0x44)) <= 32 && Math.abs(s16(b, 0x40) * 16 + 8 - fx(b, 0x4c)) <= 32;
+      return ok(b, 0x54) && validMmdl(b, 0);
     };
-    const mp = read(t.mmdlPtr, 4);
+    const mp = t.mmdlPtr ? read(t.mmdlPtr, 4) : null;
     let obj = ok(mp, 4) ? u32(mp, 0) : 0;
     if (!okMmdl(obj)) {
       obj = 0;
       const blk = read(0x02200000, 0x60000);
       if (ok(blk, 0x60000)) {
         for (let o = 0; o + 0x54 <= blk.length; o += 4) {
-          if (u32(blk, o + 8) === 0xff && (u32(blk, o) & 1) && u16(blk, o + 0x18) <= 3 &&
-              Math.abs(s16(blk, o + 0x3c) * 16 + 8 - fx(blk, o + 0x44)) <= 32 &&
-              Math.abs(s16(blk, o + 0x40) * 16 + 8 - fx(blk, o + 0x4c)) <= 32) {
+          if (validMmdl(blk, o)) {
             obj = 0x02200000 + o;
             break;
           }
@@ -159,7 +173,8 @@ export function dsPointers(t, read) {
 export function dsWatchRanges(t, ptr) {
   if (!t) return [];
   if (t.gen === 5) {
-    const r = [[t.glb + 8, 0x74], [t.inBattleAddr, 2], [t.mmdlPtr, 4]];
+    const r = [[t.glb + 8, 0x74], [t.inBattleAddr, 2]];
+    if (t.mmdlPtr) r.push([t.mmdlPtr, 4]);
     if (ptr) r.push([ptr.obj, 0x54], [ptr.zoneAddr, 2]);
     return r;
   }
@@ -194,7 +209,8 @@ export function dsReadFrame(t, read, ptr) {
     const C = [];
     for (let i = 0; i < 12; i++) C.push(fx(g, 0x44 + i * 4));
     const glbOk = Math.abs(P[11] + 1) < 0.02 && P[0] > 0.2 && P[5] > 0.2;
-    const out = { vb: 0, fc: null, keys: 0, P, C, field: false };
+    const camValid = !(C[0] === 1 && C[4] === 1 && C[8] === 1 && C[9] === 0 && C[10] === 0);
+    const out = { vb: 0, fc: null, keys: 0, P, C, camValid, field: false };
     if (!ptr) return out;
     const o = read(ptr.obj, 0x54);
     const z = read(ptr.zoneAddr, 2);
@@ -203,8 +219,9 @@ export function dsReadFrame(t, read, ptr) {
     const bat = u16(batB, 0);
     const running = glbOk && bat === t.overworldVal && zone < 1000 ? 1 : 0;
     const objCode = u32(o, 0x0c);
-    const gender = objCode === 0xe8 || objCode === 0xec || objCode === 0xf0 ? 1 : 0;
-    const state = objCode === 0xe9 || objCode === 0xea ? 1 : objCode === 0xeb || objCode === 0xec ? 2 : 0;
+    const oc = t.objCodes;
+    const gender = oc ? (oc.female.has(objCode) ? 1 : 0) : (objCode === 0xe8 || objCode === 0xec || objCode === 0xf0 ? 1 : 0);
+    const state = oc ? (oc.bike.has(objCode) ? 1 : oc.surf.has(objCode) ? 2 : 0) : (objCode === 0xe9 || objCode === 0xea ? 1 : objCode === 0xeb || objCode === 0xec ? 2 : 0);
     return {
       ...out,
       follow: null,
@@ -296,26 +313,46 @@ export class Displayed {
     this.frames = [];
     this.cur = null;
     this.seq = 0;
+    this.badCam = 0;
+  }
+  _pickFrame(f) {
+    const target = f - this.frameLag;
+    let pick = null;
+    for (let i = this.frames.length - 1; i >= 0; i--) {
+      if (this.frames[i].f <= target) {
+        pick = this.frames[i];
+        break;
+      }
+    }
+    return { pick, freshEnough: !!pick && target - pick.f <= this.frameLag + 2 };
   }
   feed(r, frameNo = null) {
     if (!r) return this.shown;
     if (r.fc == null) {
       const f = Number.isFinite(frameNo) ? frameNo : ++this.seq;
-      if (this.frames.length && f < this.frames[this.frames.length - 1].f) this.frames = [];
+      if (this.frames.length && f < this.frames[this.frames.length - 1].f) {
+        this.frames = [];
+        this.badCam = 0;
+      }
+      if (r.camValid === false) {
+        this.badCam++;
+        if (this.badCam >= 4 || !this.frames.length) {
+          this.frames = [];
+          this.cur = r.running ? { ...r, running: 0 } : r;
+          return this.cur;
+        }
+        const { pick, freshEnough } = this._pickFrame(f);
+        this.cur = freshEnough ? pick.r : this.frames[this.frames.length - 1].r;
+        return this.cur;
+      }
+      this.badCam = 0;
       if (this.frames.length && this.frames[this.frames.length - 1].f === f) this.frames[this.frames.length - 1].r = r;
       else {
         this.frames.push({ f, r });
         if (this.frames.length > 12) this.frames.shift();
       }
-      const target = f - this.frameLag;
-      let pick = null;
-      for (let i = this.frames.length - 1; i >= 0; i--) {
-        if (this.frames[i].f <= target) {
-          pick = this.frames[i];
-          break;
-        }
-      }
-      if (pick && target - pick.f <= this.frameLag + 2) this.cur = pick.r;
+      const { pick, freshEnough } = this._pickFrame(f);
+      if (freshEnough) this.cur = pick.r;
       else if (!pick) this.cur = this.frames[0].r;
       else this.cur = r; // fast-forward skipped several frames: avoid multi-tile stale lag
       return this.cur;
@@ -332,7 +369,7 @@ export class Displayed {
     return this.shown;
   }
   get shown() {
-    if (this.frames.length) return this.cur;
+    if (this.frames.length || this.cur) return this.cur;
     return this.q.length ? this.q[Math.max(0, this.q.length - 1 - this.lag)] : null;
   }
   reset() {
@@ -341,6 +378,7 @@ export class Displayed {
     this.frames = [];
     this.cur = null;
     this.seq = 0;
+    this.badCam = 0;
   }
 }
 
@@ -816,4 +854,19 @@ export function depthRects(boxes, margin = 10, screenW = DS_SCREEN.w) {
     px += r[2] * r[3];
   }
   return out;
+}
+
+/**
+ * NitroSystem's NNS_G3dGlb global in a DS ARM9 binary (the literal pool of NNS_G3dGlbFlush: packed GX commands
+ * 0x17101610, &NNS_G3dGlb, 0x32323232, 0x60293130). Returns its Main RAM address (0x02xxxxxx), or 0 when not found.
+ */
+export function findG3dGlb(arm9) {
+  if (!arm9 || arm9.length < 16) return 0;
+  for (let o = 0; o + 16 <= arm9.length; o += 4) {
+    if (u32(arm9, o) === 0x17101610 && u32(arm9, o + 8) === 0x32323232 && u32(arm9, o + 12) === 0x60293130) {
+      const addr = u32(arm9, o + 4);
+      if (inRam(addr)) return addr;
+    }
+  }
+  return 0;
 }

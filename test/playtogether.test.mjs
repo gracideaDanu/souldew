@@ -105,6 +105,8 @@ const G = {
   platinum: { id: 'pokemon-platinum', root: 'pokemon-platinum', gen: 4, system: 'nds' },
   heartgold: { id: 'pokemon-heartgold', root: 'pokemon-heartgold', gen: 4, system: 'nds' },
   black: { id: 'pokemon-black', root: 'pokemon-black', gen: 5, system: 'nds' },
+  white: { id: 'pokemon-white', root: 'pokemon-white', gen: 5, system: 'nds' },
+  black2: { id: 'pokemon-black-2', root: 'pokemon-black-2', gen: 5, system: 'nds' },
   red: { id: 'pokemon-red', root: 'pokemon-red', gen: 1, system: 'gb' },
   blue: { id: 'pokemon-blue', root: 'pokemon-blue', gen: 1, system: 'gb' },
   crystal: { id: 'pokemon-crystal', root: 'pokemon-crystal', gen: 2, system: 'gbc' },
@@ -119,6 +121,8 @@ test('which pairs link: the same generation trades and battles, the same maps se
   assert.equal(w('emerald', 'firered').world, false);
   assert.equal(w('platinum', 'heartgold').battle, true, 'the Gen 4 Union Room');
   assert.equal(w('platinum', 'heartgold').world, false);
+  assert.deepEqual(w('black', 'white'), { trade: true, battle: true, world: true, why: null });
+  assert.deepEqual(w('black', 'black2'), { trade: true, battle: true, world: false, why: null });
   assert.deepEqual(w('platinum', 'black'), { trade: false, battle: false, world: false, why: 'gen' }, 'Gen 4 and Gen 5 share the DS, not the Union Room');
   assert.deepEqual(w('red', 'blue'), { trade: true, battle: true, world: true, why: null });
   assert.deepEqual(w('red', 'crystal'), { trade: 'untested', battle: false, world: false, why: null }, 'the Time Capsule: trades only, never run here');

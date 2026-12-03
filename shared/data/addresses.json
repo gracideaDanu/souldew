@@ -2641,6 +2641,27 @@
     "pidAddr": "0x022A7E14",
     "source": "NDS-Ironmon-Tracker constants/MemoryAddresses.lua BLACK playerBattleMonPID 0x2A7E14 (community, static)",
     "validation": "only trusted when the PID is one of the player's party PIDs"
+   },
+   "world": {
+    "family": "bw",
+    "g3dGlb": "0x02148B4C",
+    "zoneAddr": "0x022592B2",
+    "inBattleAddr": "0x021D0798",
+    "overworldVal": "0x2800",
+    "objCodes": {
+     "female": [4, 5, 6, 137, 139, 141, 157, 159, 161],
+     "bike": [2, 5],
+     "surf": [3, 6]
+    },
+    "billboardFoot": 4,
+    "billboardDepth": 12,
+    "mmodel": "a/0/4/9",
+    "sprites": {
+     "walk": [6, 9],
+     "bike": [7, 10],
+     "surf": [8, 11]
+    },
+    "followers": "none"
    }
   },
   {
@@ -2703,6 +2724,27 @@
     "source": "NDS-Ironmon-Tracker constants/MemoryAddresses.lua WHITE playerBattleMonPID 0x2A7E14 + 0x20 (community, static)",
     "checked": "2026-11-11 in White (ROM matrix): holds the wild opponent's PID during a wild battle (0 in the rival battles) and keeps it afterwards – after a catch that's one of the player's PIDs. Not the player's battler 0; the player's PID showed at 0x022A7EEC in every real battle (not in the catching demo), which battler that is wasn't checked (one Pokémon in the team)",
     "validation": "only trusted when the PID is one of the player's party PIDs"
+   },
+   "world": {
+    "family": "bw",
+    "g3dGlb": "0x02148B6C",
+    "zoneAddr": "0x022592D2",
+    "inBattleAddr": "0x021D07B8",
+    "overworldVal": "0xF841",
+    "objCodes": {
+     "female": [4, 5, 6, 137, 139, 141, 157, 159, 161],
+     "bike": [2, 5],
+     "surf": [3, 6]
+    },
+    "billboardFoot": 4,
+    "billboardDepth": 12,
+    "mmodel": "a/0/4/9",
+    "sprites": {
+     "walk": [6, 9],
+     "bike": [7, 10],
+     "surf": [8, 11]
+    },
+    "followers": "none"
    }
   },
   {
@@ -2838,8 +2880,8 @@
     "mainPtr": "0x02000024",
     "zoneOffset": "0x41B5C",
     "mmdlPtr": "0x0230C644",
-    "inBattleAddr": "0x021B5138",
-    "overworldVal": "0x2800",
+    "inBattleAddr": "0x021B5178",
+    "overworldVal": "0xFAE3",
     "billboardFoot": 4,
     "billboardDepth": 12,
     "mmodel": "a/0/4/8",
