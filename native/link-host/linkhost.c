@@ -133,6 +133,11 @@ static int state_loaded = -1; // the loaded event's "state": -1 none asked for, 
 
 static bool linked(void) { return !seats_solo; }
 
+#define DS_SFX_WSOLA_MAX 2.01f
+static bool audio_want_pitch(void) {
+  return ff_audio_mode == 1 || (ff_audio_mode == 2 && !linked() && speed <= DS_SFX_WSOLA_MAX);
+}
+
 static void poll_audio_seq(void) {
   if (linked() || !B || !B->audio_poll) return;
   uint32_t crc = 0;
@@ -280,6 +285,7 @@ static void go_link(uint8_t *p, uint32_t len) {
   }
   const double t0 = host_now();
   if (B->audio_ctrl) B->audio_ctrl(0);
+  avout_set_pitch(ff_audio_mode == 1);
   seats_check_sram(session_local(), true); // (the save as it was before the session: souldew has it)
   struct seat_game back = this_game(0);    // (to go on alone with if the session can't start)
   const struct link_backend *was = B;
@@ -427,7 +433,7 @@ static bool command(struct host_cmd *c, bool *wrote) {
   case CMD_AUDIO_MODE:
     if (c->len >= 4) {
       memcpy(&ff_audio_mode, c->p, 4);
-      avout_set_pitch(ff_audio_mode == 1);
+      avout_set_pitch(audio_want_pitch());
       if (ff_audio_mode != 2 && !linked() && B->audio_ctrl) B->audio_ctrl(0);
     }
     break;
@@ -630,6 +636,7 @@ int main(int argc, char **argv) {
     if (stepped) speed = 0.0f;
     t = host_now();
     const bool turbo = speed > 1.01f;
+    avout_set_pitch(audio_want_pitch());
     avout_sound(session_local(), true, turbo, speed, t);
     if (stepped || cadence_picture_due(&cad, turbo, t)) seat_picture(view_seat, &rs, frame), cad.shown++;
     if (stepped) { // the plan's next input applies from the next frame: the RAM as it is now

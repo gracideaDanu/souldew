@@ -40,7 +40,7 @@ function TurboAudioSetting() {
   return html`<div class="stack-s">
     <div class="grid-2"><label class="field"><span>${t('play.turboAudio', 'Turbo audio')}</span>
       <select value=${mode} onChange=${(e) => { setMode(e.target.value); writeTurboAudio(e.target.value); }}>
-        <option value="music-sfx">${t('play.turboAudioMusicSfx', '1× music + sped-up SFX (DS)')}</option>
+        <option value="music-sfx">${t('play.turboAudioMusicSfx', '1× music + SFX (DS)')}</option>
         <option value="pitch">${t('play.turboAudioPitch', 'Normal pitch + SFX')}</option>
         <option value="music">${t('play.turboAudioMusic', 'Music continues')}</option>
         <option value="mute">${t('play.turboAudioMute', 'Mute')}</option>

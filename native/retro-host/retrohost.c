@@ -197,6 +197,10 @@ static int (*core_depth)(int on, int x, int y, int w, int h, uint32_t *out);
 static int (*core_audio_ctrl)(int action);
 static int (*core_audio_poll)(uint32_t *crc, int *active, int *stream);
 static uint32_t ff_audio_mode;
+#define DS_SFX_WSOLA_MAX 2.01f
+static bool audio_want_pitch(uint32_t mode, float sp) {
+  return mode == 1 || (mode == 2 && sp <= DS_SFX_WSOLA_MAX);
+}
 static struct depth_req depth;
 static int retro_depth(void *ctx, int on, int x, int y, int w, int h, uint32_t *out) {
   (void)ctx;
@@ -655,10 +659,10 @@ int main(int argc, char **argv) {
             speed = isfinite(v) ? (v <= 0 ? 0 : v < 0.05f ? 0.05f : v > 1000.0f ? 1000.0f : v) : v > 0 ? 1000.0f : 1.0f;
           }
           break;
-        case CMD_AUDIO_MODE: // (0 = standard resampled, 1 = WSOLA pitch, 2 = DS BGM-muted SFX-only)
+        case CMD_AUDIO_MODE: // (0 = standard resampled, 1 = WSOLA pitch, 2 = DS BGM-muted SFX)
           if (c->len >= 4) {
             memcpy(&ff_audio_mode, c->p, 4);
-            ffa_set_pitch(&ffa, ff_audio_mode == 1);
+            ffa_set_pitch(&ffa, audio_want_pitch(ff_audio_mode, speed));
             if (ff_audio_mode != 2 && core_audio_ctrl) core_audio_ctrl(0);
           }
           break;
@@ -763,6 +767,7 @@ int main(int argc, char **argv) {
     }
     if (want_frame && frame_new) send_frame();
     if (new_rate > 0) ffa_rate(&ffa, new_rate), new_rate = 0;
+    ffa_set_pitch(&ffa, audio_want_pitch(ff_audio_mode, speed));
     ffa_frame(&ffa, audio_buf, audio_n / 2, turbo, speed, t);
     audio_n = 0;
     if (wrote || cadence_every(&cad.last_ram, 0.1, t)) cad.last_ram = t, send_ram(); // ten times a second, whatever the speed

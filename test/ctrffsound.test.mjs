@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const src = readFileSync(new URL('../native/ctr-host/ffsound.h', import.meta.url), 'utf8');
 const cc = ['cc', 'clang', 'gcc'].find((c) => spawnSync(c, ['--version']).status === 0);
@@ -371,5 +372,198 @@ test('fast-forward sound at "Max" (16×) is clean: what is sped up past the new 
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const FFA_DRIVER = String.raw`
+#include <math.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "ffaudio.h"
+#include "hostio.h"
+#include "protocol.h"
+
+static int16_t *out_pcm = NULL;
+static size_t out_frames = 0, out_cap = 0;
+static double cur_t = 0;
+
+void host_send(uint32_t type, const void *p, uint32_t n) {
+  if (type != MSG_AUDIO || !p || !n) return;
+  size_t frames = n / 4;
+  if (out_frames + frames > out_cap) {
+    size_t cap = (out_frames + frames) * 2;
+    if (cap < 8192) cap = 8192;
+    int16_t *b = realloc(out_pcm, cap * 4);
+    if (!b) return;
+    out_pcm = b;
+    out_cap = cap;
+  }
+  memcpy(out_pcm + out_frames * 2, p, frames * 4);
+  out_frames += frames;
+}
+
+void host_event(const char *fmt, ...) {
+  char buf[512];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  printf("E %.5f %s\n", cur_t, buf);
+}
+
+static double measure_hz(size_t from, size_t to, double sr, int *max_abs) {
+  int ma = 0;
+  int zc = 0;
+  for (size_t i = from; i < to; i++) {
+    int l = out_pcm[i * 2];
+    int al = l < 0 ? -l : l;
+    if (al > ma) ma = al;
+    if (i > from) {
+      int prev = out_pcm[(i - 1) * 2];
+      if ((prev < 0 && l >= 0) || (prev >= 0 && l < 0)) zc++;
+    }
+  }
+  *max_abs = ma;
+  double secs = (double)(to - from) / sr;
+  return secs > 0 ? (double)zc / 2.0 / secs : 0.0;
+}
+
+static void feed_frames(struct ff_audio *fa, double sr, double sp, double secs, double hz, double amp, long *idx) {
+  const size_t per = 547;
+  int16_t buf[547 * 2];
+  double end_t = cur_t + secs;
+  while (cur_t < end_t) {
+    cur_t += (double)per / (sr * sp);
+    for (size_t i = 0; i < per; i++, (*idx)++) {
+      int16_t v = amp > 0 ? (int16_t)(amp * sin(2.0 * 3.14159265358979323846 * hz * (double)(*idx) / sr)) : 0;
+      buf[i * 2] = buf[i * 2 + 1] = v;
+    }
+    ffa_frame(fa, buf, per, true, sp, cur_t);
+  }
+}
+
+int main(void) {
+  const double sr = 32728.5;
+  struct ff_audio fa = {0};
+  long idx = 0;
+
+  // 1. 1.5x and 2.0x WSOLA preserves ~1000 Hz pitch
+  for (int ti = 0; ti < 2; ti++) {
+    double sp = ti == 0 ? 1.5 : 2.0;
+    cur_t = 0;
+    out_frames = 0;
+    idx = 0;
+    memset(&fa, 0, sizeof fa);
+    ffa_init(&fa, sr);
+    ffa_set_pitch(&fa, true);
+    feed_frames(&fa, sr, sp, 2.5, 1000.0, 16000.0, &idx);
+    int ma = 0;
+    size_t skip = (size_t)(0.5 * sr);
+    double hz = out_frames > skip ? measure_hz(skip, out_frames, sr, &ma) : 0.0;
+    printf("P %.2f %.2f %.4f %d %zu\n", sp, hz, fa.k, ma, out_frames);
+  }
+
+  // 2. Silent input under WSOLA emits exact zeros
+  cur_t = 0;
+  out_frames = 0;
+  idx = 0;
+  memset(&fa, 0, sizeof fa);
+  ffa_init(&fa, sr);
+  ffa_set_pitch(&fa, true);
+  feed_frames(&fa, sr, 2.0, 1.5, 0.0, 0.0, &idx);
+  int sil_max = 0;
+  measure_hz(0, out_frames, sr, &sil_max);
+  printf("S %d %zu\n", sil_max, out_frames);
+
+  // 3. Mid-turbo switch: 2x WSOLA -> 3x resampled -> 2x WSOLA
+  cur_t = 0;
+  out_frames = 0;
+  idx = 0;
+  memset(&fa, 0, sizeof fa);
+  ffa_init(&fa, sr);
+  ffa_set_pitch(&fa, true);
+  feed_frames(&fa, sr, 2.0, 1.5, 1000.0, 16000.0, &idx);
+  size_t s1_end = out_frames;
+  double k1 = fa.k;
+
+  ffa_set_pitch(&fa, false);
+  feed_frames(&fa, sr, 3.0, 1.5, 1000.0, 16000.0, &idx);
+  size_t s2_end = out_frames;
+  double k2 = fa.k;
+
+  ffa_set_pitch(&fa, true);
+  feed_frames(&fa, sr, 2.0, 1.5, 1000.0, 16000.0, &idx);
+  size_t s3_end = out_frames;
+  double k3 = fa.k;
+
+  int ma1 = 0, ma2 = 0, ma3 = 0;
+  size_t pad = (size_t)(0.35 * sr);
+  double hz1 = measure_hz(pad, s1_end, sr, &ma1);
+  double hz2 = measure_hz(s1_end + pad, s2_end, sr, &ma2);
+  double hz3 = measure_hz(s2_end + pad, s3_end, sr, &ma3);
+  printf("M %.2f %.4f %.2f %.4f %.2f %.4f\n", hz1, k1, hz2, k2, hz3, k3);
+  return 0;
+}
+`;
+
+test('ffaudio WSOLA preserves pitch up to 2x, keeps silence zero, and switches mid-turbo between WSOLA and varispeed', { skip: !cc && 'no C compiler' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'souldew-ffa-wsola-'));
+  try {
+    const commonDir = fileURLToPath(new URL('../native/common', import.meta.url));
+    const ctrDir = fileURLToPath(new URL('../native/ctr-host', import.meta.url));
+    const ffaC = join(commonDir, 'ffaudio.c');
+    const drv = join(dir, 'drv.c');
+    const exe = join(dir, 'drv');
+    writeFileSync(drv, FFA_DRIVER);
+    const r = spawnSync(cc, ['-O2', '-std=c11', `-I${commonDir}`, `-I${ctrDir}`, '-o', exe, drv, ffaC, '-lm'], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const runRes = spawnSync(exe, [], { encoding: 'utf8' });
+    assert.equal(runRes.status, 0, runRes.stderr);
+
+    const lines = runRes.stdout.trim().split('\n');
+    const pitches = lines.filter((l) => l.startsWith('P ')).map((l) => {
+      const [, sp, hz, k, ma, frames] = l.split(' ');
+      return { sp: +sp, hz: +hz, k: +k, ma: +ma, frames: +frames };
+    });
+    assert.equal(pitches.length, 2);
+    for (const p of pitches) {
+      assert.ok(p.frames > 30000, `${p.sp}x produced audio (${p.frames} frames)`);
+      assert.ok(p.ma > 5000, `${p.sp}x non-silent peak ${p.ma}`);
+      assert.equal(p.k, 1, `${p.sp}x WSOLA reports fa.k === 1`);
+      assert.ok(Math.abs(p.hz - 1000) <= 60, `${p.sp}x WSOLA pitch ${p.hz.toFixed(1)} Hz is within ±60 Hz of 1000 Hz`);
+    }
+
+    const silLine = lines.find((l) => l.startsWith('S '));
+    assert.ok(silLine);
+    const [, silMax, silFrames] = silLine.split(' ').map(Number);
+    assert.ok(silFrames > 20000, `silence test produced ${silFrames} frames`);
+    assert.equal(silMax, 0, 'silent input under WSOLA produces exact zeros');
+
+    const events = lines.filter((l) => l.startsWith('E '));
+    assert.ok(events.some((l) => l.includes('"ffrate"') && /"k":3\.0000/.test(l)), `mid-turbo switch to 3x emits ffrate k=3.0 (${events.join('; ')})`);
+
+    const midLine = lines.find((l) => l.startsWith('M '));
+    assert.ok(midLine);
+    const [, hz1, k1, hz2, k2, hz3, k3] = midLine.split(' ').map(Number);
+    assert.equal(k1, 1);
+    assert.ok(Math.abs(hz1 - 1000) <= 60, `initial 2x WSOLA pitch ${hz1} Hz`);
+    assert.ok(Math.abs(k2 - 3) < 0.2, `3x resampled k=${k2}`);
+    assert.ok(Math.abs(hz2 - 3000) <= 150, `3x resampled pitch ${hz2} Hz (~3000 Hz)`);
+    assert.equal(k3, 1);
+    assert.ok(Math.abs(hz3 - 1000) <= 60, `restored 2x WSOLA pitch ${hz3} Hz`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('DS music-sfx uses WSOLA up to 2x and resamples above 2x in both retrohost and linkhost', () => {
+  const retro = readFileSync(new URL('../native/retro-host/retrohost.c', import.meta.url), 'utf8');
+  const link = readFileSync(new URL('../native/link-host/linkhost.c', import.meta.url), 'utf8');
+  for (const [name, code] of [['retrohost.c', retro], ['linkhost.c', link]]) {
+    assert.match(code, /DS_SFX_WSOLA_MAX\s+2\.01f/, `${name} defines DS_SFX_WSOLA_MAX 2.01f`);
+    assert.match(code, /mode\s*==\s*2\s*&&[\s\S]{0,40}<=\s*DS_SFX_WSOLA_MAX/, `${name} enables WSOLA for mode 2 up to DS_SFX_WSOLA_MAX`);
   }
 });
