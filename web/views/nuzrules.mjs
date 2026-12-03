@@ -46,6 +46,8 @@ const ruleDefs = () => [
     options: [[false, t('rules.off', 'Off')], ['warn', t('nzr.capsWarn', 'Warn')], ['strict', t('nzr.capsStrict', 'Strict')]] },
   { key: 'blockExpAtCap', kind: 'check', section: 'hardcore', when: (v) => !!v.levelCaps, label: t('nzr.blockExp', 'Block EXP at level cap (Gen 5)'),
     hint: t('nz.blockExpHint', 'Stops Pokémon in Black / White / Black 2 / White 2 from gaining EXP once they reach the level cap.') },
+  { key: 'gen6ExpShare', kind: 'check', section: 'clauses', label: t('nzr.gen6ExpShare', 'Gen 6–style Exp. Share (Gen 5)'),
+    hint: t('nz.gen6ExpShareHint', 'In Black / White / Black 2 / White 2: participants gain 100% EXP and living bench Pokémon gain 50% each, unsplit.') },
   { key: 'noBattleItems', kind: 'check', section: 'hardcore', honour: true, label: t('nzr.noItems', 'No items in battle'), hint: t('nz.noItemsHint', 'Poké Balls and held items are fine.') },
   { key: 'setMode', kind: 'check', section: 'hardcore', honour: true, label: t('nzr.setMode', '“Set” battle style'), hint: t('nz.setModeHint', 'Battle style “Set” in the game options: no free switch after a knockout.') },
 ];
@@ -324,6 +326,8 @@ export function SoulLinkRules({ value: r, onChange, players: n = 2, variant = 'b
     check('levelCaps', t('rules.caps', 'Check level caps'), variant === 'wizard' ? t('rules.capsHint', 'Warns when a Pokémon is above the next boss’s ace level.') : null),
     r.levelCaps && check('blockExpAtCap', t('rules.blockExp', 'Block EXP at level cap (Gen 5)'),
       variant === 'wizard' ? t('rules.blockExpHint', 'Stops Pokémon in Black / White / Black 2 / White 2 from gaining EXP once they reach the level cap.') : null),
+    check('gen6ExpShare', t('rules.gen6ExpShare', 'Gen 6–style Exp. Share (Gen 5)'),
+      variant === 'wizard' ? t('rules.gen6ExpShareHint', 'In Black / White / Black 2 / White 2: participants gain 100% EXP and living bench Pokémon gain 50% each, unsplit.') : null),
     html`<div class="stack-s"><${RuleCheck} checked=${r.cheats} onChange=${(v) => set(cheatsSwitch(r, v))} disabled=${disabled} label=${t('rules.cheatsAll', 'Allow cheats')} hint=${n > 2
       ? t('rules.cheatsHintGroupAll', 'From the play screen’s cheats menu: items into the bag and money – pick which ones. Every use shows up in the log for all of you.')
       : t('rules.cheatsHintAll', 'From the play screen’s cheats menu: items into the bag and money – pick which ones. Every use shows up in the log for both of you.')} />
