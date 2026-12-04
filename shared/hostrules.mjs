@@ -20,7 +20,7 @@ import { DEFAULT_RULES, NEW_RUN_RULES, deadPartyMode } from './rules.mjs';
 export const HOST_DOC_KEY = 'run:host';
 
 /** Every rule of a SoulLink – what the host sets in the wizard and on the board (all of them in the shared `rules`). */
-export const SOULLINK_RULE_KEYS = ['typeClause', 'dupes', 'missedDupes', 'failKillsPair', 'shinyClause', 'gifts', 'levelCaps', 'blockExpAtCap', 'gen6ExpShare', 'cheats', 'cheatSet',
+export const SOULLINK_RULE_KEYS = ['typeClause', 'dupes', 'missedDupes', 'failKillsPair', 'shinyClause', 'gifts', 'levelCaps', 'blockExpAtCap', 'gen6ExpShare', 'hmFromBag', 'cheats', 'cheatSet',
   'lives', 'livesPool', 'typeHelp', 'autoAssign', 'blockUsedCatches', 'autoDeath', 'autoBoxDead', 'startAtBalls', 'linkTrades', 'linkBattles', 'linkBattleDeaths',
   'linkWagers', 'linkWagerCap', 'itemGifts', 'raids', 'raidDeaths', 'saveImports'];
 

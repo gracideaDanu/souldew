@@ -42,7 +42,7 @@ const build = (o = {}) => buildRun({ romId: ROM, randomize: false, config: {}, p
 
 /** The host's own rules – every rule off its default. */
 const MINE = {
-  typeClause: 'party', dupes: 'both', missedDupes: true, failKillsPair: false, shinyClause: false, gifts: 'free', levelCaps: false, blockExpAtCap: true, gen6ExpShare: true,
+  typeClause: 'party', dupes: 'both', missedDupes: true, failKillsPair: false, shinyClause: false, gifts: 'free', levelCaps: false, blockExpAtCap: true, gen6ExpShare: true, hmFromBag: false,
   cheats: true, cheatSet: 'balls,money', lives: 3, livesPool: 'player', typeHelp: false, autoAssign: false, blockUsedCatches: true, autoDeath: false, autoBoxDead: 'release', startAtBalls: false,
   linkTrades: 'off', linkBattles: 'on', linkBattleDeaths: true, linkWagers: 'off', linkWagerCap: 5000, itemGifts: 'off', raids: 'off', raidDeaths: false,
   saveImports: true,
@@ -469,6 +469,7 @@ test('every change of the host goes to the log, in clear words', () => {
     'rule p1 turned off “Gifts between us” for everyone',
     'rule p1 turned off “Shiny clause: shinies may always be caught and stay unlinked” for everyone',
     'rule p1 turned off “Trades between us (link)” for everyone',
+    'rule p1 turned off “Use HMs from bag (Gen 5)” for everyone',
     'rule p1 turned on “Allow importing a save file” for everyone',
     'rule p1 turned on “Block EXP at level cap (Gen 5)” for everyone',
     'rule p1 turned on “Gen 6–style Exp. Share (Gen 5)” for everyone',

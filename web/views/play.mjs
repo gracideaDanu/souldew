@@ -13,6 +13,7 @@ import { findEntry, readLiveParty, readLiveBattle, playerBattle, withBattleHp, c
 import { autoBoxSupported, autoBoxPlan, autoBoxMon, AUTO_BOX_SETTLE_MS } from '/shared/live/autobox.mjs';
 import { expCapSupported, applyGen5BattleExpCap, restoreGen5BattleExpCap, clampGen5PartyExp } from '/shared/live/expcap.mjs';
 import { expShareSupported, applyGen5ExpShare, restoreGen5ExpShare } from '/shared/live/expshare.mjs';
+import { hmFromBagSupported, readGen5HmMask, applyGen5Hm, restoreGen5Hm } from '/shared/live/hm.mjs';
 import { deadPartyMode } from '/shared/rules.mjs';
 import { applyCheat, cheatsFor, cheatBlock, cheatAllowed, bagLayoutKey, CHEATS, readBalls, locateCtrBag } from '/shared/live/cheats.mjs';
 import { CheatMenu, cheatConfirmText, cheatDoneText, cheatFailText } from './cheatmenu.mjs';
@@ -476,6 +477,7 @@ export function GameSession({ session, mode }) {
   const autoBoxTimerRef = useRef(null);
   const expHookRef = useRef({});
   const expShareHookRef = useRef({});
+  const hmHookRef = useRef({});
   const expClampBusyRef = useRef(false);
   const lastPartyLenRef = useRef(0);
   const monKeys = useRef(null);
@@ -1198,6 +1200,7 @@ export function GameSession({ session, mode }) {
       autoBoxModeRef.current = 'off';
       expHookRef.current = {};
       expShareHookRef.current = {};
+      hmHookRef.current = {};
       expClampBusyRef.current = false;
       lastPartyLenRef.current = 0;
       setAutoBoxUndo(null);
@@ -1535,6 +1538,16 @@ export function GameSession({ session, mode }) {
               } else if (!expShareOn && expShareHookRef.current.patches) {
                 restoreGen5ExpShare({ read: e.read, write: e.write }, expShareHookRef.current);
               }
+              const hmFromBagOn = !!rulesNow?.hmFromBag && !target.link && !linkedGame && hmFromBagSupported(ent);
+              if (hmFromBagOn && !inBattleNow) {
+                const hmMask = readGen5HmMask(e.read, state);
+                if (hmMask !== null) {
+                  if (hmMask > 0) applyGen5Hm({ read: e.read, write: e.write }, hmMask, hmHookRef.current);
+                  else restoreGen5Hm({ read: e.read, write: e.write }, hmHookRef.current);
+                }
+              } else if (!hmFromBagOn && !inBattleNow) {
+                restoreGen5Hm({ read: e.read, write: e.write }, hmHookRef.current);
+              }
               // the first Poké Balls in the bag start the run's rules for this player (outside battles: the bag is
               // the game's own then; every 3 s – a few bytes, or a bag block on the 3DS)
               const bw = ballsRef.current;
@@ -1569,6 +1582,7 @@ export function GameSession({ session, mode }) {
       autoBoxModeRef.current = 'off';
       expHookRef.current = {};
       expShareHookRef.current = {};
+      hmHookRef.current = {};
       expClampBusyRef.current = false;
       setAutoBoxUndo(null);
       setCatchGuard(null);

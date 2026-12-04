@@ -13,6 +13,7 @@ export const DEFAULT_RULES = {
   levelCaps: true,
   blockExpAtCap: false,
   gen6ExpShare: false,
+  hmFromBag: true,
   failKillsPair: true,
   autoAssign: true,
   blockUsedCatches: false,
@@ -107,6 +108,7 @@ const CLASSIC = {
   levelCaps: false, // false | 'warn' | 'strict'
   blockExpAtCap: false,
   gen6ExpShare: false,
+  hmFromBag: true,
   noBattleItems: false,
   setMode: false,
   centerLimit: 0, // Pokémon Center visits per badge, 0 = no limit (counted by hand)
@@ -122,7 +124,7 @@ export const NUZLOCKE_RULES = { ...CLASSIC, autoAssign: true, blockUsedCatches: 
 // only what the players can do together (TOGETHER_RULE_KEYS); everything a challenge counts is off for good
 // (TOGETHER_FIXED wins over anything stored – a doc value written by hand, or a SoulLink's rules carried over, can never
 // turn on deaths, encounters, caps or a run that fails).
-export const TOGETHER_RULE_KEYS = ['linkTrades', 'linkBattles', 'linkWagers', 'linkWagerCap', 'raids', 'itemGifts', 'cheats', 'cheatSet', 'typeHelp'];
+export const TOGETHER_RULE_KEYS = ['linkTrades', 'linkBattles', 'linkWagers', 'linkWagerCap', 'raids', 'itemGifts', 'cheats', 'cheatSet', 'typeHelp', 'hmFromBag'];
 export const TOGETHER_FIXED = {
   typeClause: 'off', dupes: 'off', missedDupes: false, shinyClause: false, gifts: 'free', giftsCount: false, levelCaps: false, blockExpAtCap: false, gen6ExpShare: false,
   failKillsPair: false, autoAssign: false, blockUsedCatches: false, autoDeath: false, autoBoxDead: 'off', lives: 0, livesPool: 'shared', startAtBalls: false,
