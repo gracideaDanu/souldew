@@ -68,6 +68,7 @@ export function dsWorldTable(entry) {
       mmodel: w.mmodel,
       sprites: w.sprites,
       followers: w.followers || 'none',
+      scale: w.billboardScale ?? 1,
       foot: w.billboardFoot ?? 4,
       toward: w.billboardDepth ?? 12,
       icons: w.icons || null,
@@ -88,6 +89,7 @@ export function dsWorldTable(entry) {
     mmodel: w.mmodel,
     sprites: w.sprites,
     followers: w.followers || 'icons',
+    scale: w.billboardScale ?? 1,
     foot: w.billboardFoot ?? 4,
     // how far toward the camera the game draws its billboards (world units in view space – measured on the player's own
     // sprite in the depth buffer: Platinum 8, HeartGold 17): a partner is as deep as a game sprite on its tile
@@ -97,12 +99,30 @@ export function dsWorldTable(entry) {
   };
 }
 
+const fx = (b, o) => s32(b, o) / 4096;
+
+const gen5GlbOk = (P) =>
+  (Math.abs(P[11] + 1) < 0.02 && P[0] > 0.2 && P[5] > 0.2) ||
+  (Math.abs(P[11]) < 0.02 && Math.abs(P[15] - 1) < 0.02 && P[0] > 0.001 && P[0] < 0.2 && P[5] > 0.001 && P[5] < 0.2);
+const gen5CamValid = (P, C) =>
+  gen5GlbOk(P) && !(C[0] === 1 && C[4] === 1 && C[8] === 1 && C[9] === 0 && C[10] === 0);
+
+function readGlb(t, read) {
+  const g = read(t.glb + 8, 0x74);
+  if (!ok(g, 0x74)) return null;
+  const P = [];
+  for (let i = 0; i < 16; i++) P.push(fx(g, i * 4));
+  const C = [];
+  for (let i = 0; i < 12; i++) C.push(fx(g, 0x44 + i * 4));
+  return { P, C };
+}
+
 /**
  * The heap objects of the field as the RAM mirror has them now: { fs, obj (the player's MapObject), pav, loc, mm, pm }
  * or null (no field: the title screen, a battle's own program in D/P). They move whenever a map is loaded – the
  * overlay asks again now and then and watches the new addresses.
  */
-export function dsPointers(t, read) {
+export function dsPointers(t, read, prev = null) {
   if (t.gen === 5) {
     let zoneAddr = t.zoneAddr || 0;
     if (!zoneAddr) {
@@ -116,28 +136,59 @@ export function dsPointers(t, read) {
       if (u32(b, o + 8) !== 0xff || !(u32(b, o) & 1) || u16(b, o + 0x18) > 3) return false;
       const code = u32(b, o + 0x0c);
       if (!code || code >= 0x400) return false;
-      return Math.abs(s16(b, o + 0x3c) * 16 + 8 - fx(b, o + 0x44)) <= 32 &&
-        Math.abs(s16(b, o + 0x40) * 16 + 8 - fx(b, o + 0x4c)) <= 32;
+      const tx = s16(b, o + 0x3c);
+      const tz = s16(b, o + 0x40);
+      if (tx < -256 || tx > 4096 || tz < -256 || tz > 4096) return false;
+      if (!u32(b, o + 0x44) && !u32(b, o + 0x4c)) return false;
+      const x = fx(b, o + 0x44);
+      const y = fx(b, o + 0x48);
+      const z = fx(b, o + 0x4c);
+      if (Math.abs(y) > 4096) return false;
+      return Math.abs(tx * 16 + 8 - x) <= 48 && Math.abs(tz * 16 + 8 - z) <= 48;
     };
-    const okMmdl = (addr) => {
-      if (!inRam(addr)) return false;
+    const readMmdl = (addr) => {
+      if (!inRam(addr)) return null;
       const b = read(addr, 0x54);
-      return ok(b, 0x54) && validMmdl(b, 0);
+      return ok(b, 0x54) && validMmdl(b, 0) ? b : null;
+    };
+    const glb = readGlb(t, read);
+    const cam = glb && gen5CamValid(glb.P, glb.C) ? glb : null;
+    const screenDist = (b, o = 0) => {
+      if (!cam) return Infinity;
+      const p = project(cam, fx(b, o + 0x44), fx(b, o + 0x48), fx(b, o + 0x4c));
+      if (!p || p.x < -64 || p.x > DS_SCREEN.w + 64 || p.y < -64 || p.y > DS_SCREEN.h + 64) return Infinity;
+      return Math.hypot(p.x - DS_SCREEN.w / 2, p.y - DS_SCREEN.h / 2);
+    };
+    const knownCode = (code) => {
+      if (!t.objCodes) return code >= 0xe0 && code <= 0xff;
+      return (code >= 1 && code <= 6) || t.objCodes.female.has(code) || t.objCodes.bike.has(code) || t.objCodes.surf.has(code);
     };
     const mp = t.mmdlPtr ? read(t.mmdlPtr, 4) : null;
     let obj = ok(mp, 4) ? u32(mp, 0) : 0;
-    if (!okMmdl(obj)) {
-      obj = 0;
-      const blk = read(0x02200000, 0x60000);
-      if (ok(blk, 0x60000)) {
-        for (let o = 0; o + 0x54 <= blk.length; o += 4) {
-          if (validMmdl(blk, o)) {
-            obj = 0x02200000 + o;
-            break;
-          }
+    if (readMmdl(obj)) return { obj, zoneAddr };
+    const prevBuf = prev?.obj ? readMmdl(prev.obj) : null;
+    if (prevBuf && (!cam || screenDist(prevBuf, 0) < Infinity)) return { obj: prev.obj, zoneAddr };
+    obj = 0;
+    let bestDist = Infinity;
+    let bestKnown = false;
+    const scanBase = 0x02200000;
+    const blk = read(scanBase, 0x1c0000) || read(scanBase, 0x60000);
+    if (ok(blk, 0x54)) {
+      for (let o = 0; o + 0x54 <= blk.length; o += 4) {
+        if (!validMmdl(blk, o)) continue;
+        const dist = screenDist(blk, o);
+        const known = knownCode(u32(blk, o + 0x0c));
+        const better = !obj ||
+          (dist < Infinity && (bestDist === Infinity || dist < bestDist)) ||
+          (dist === Infinity && bestDist === Infinity && known && !bestKnown);
+        if (better) {
+          obj = scanBase + o;
+          bestDist = dist;
+          bestKnown = known;
         }
       }
     }
+    if (prevBuf && (!obj || (cam && bestDist === Infinity))) return { obj: prev.obj, zoneAddr };
     return obj ? { obj, zoneAddr } : null;
   }
   const p = read(t.fieldSystem, 4);
@@ -192,8 +243,6 @@ export function dsWatchRanges(t, ptr) {
   return r;
 }
 
-const fx = (b, o) => s32(b, o) / 4096;
-
 /**
  * One picture's reading: { fc, vb, keys, P, C (matrices), field, task, running, child, map, matrix: [w, h, id],
  * player: { tx, ty, tz, x, y, z, facing, state, gender } } – `ptr` the pointers it was watched with. Null while the
@@ -201,15 +250,11 @@ const fx = (b, o) => s32(b, o) / 4096;
  */
 export function dsReadFrame(t, read, ptr) {
   if (t.gen === 5) {
-    const g = read(t.glb + 8, 0x74);
+    const glb = readGlb(t, read);
     const batB = read(t.inBattleAddr, 2);
-    if (!ok(g, 0x74) || !ok(batB, 2)) return null;
-    const P = [];
-    for (let i = 0; i < 16; i++) P.push(fx(g, i * 4));
-    const C = [];
-    for (let i = 0; i < 12; i++) C.push(fx(g, 0x44 + i * 4));
-    const glbOk = Math.abs(P[11] + 1) < 0.02 && P[0] > 0.2 && P[5] > 0.2;
-    const camValid = !(C[0] === 1 && C[4] === 1 && C[8] === 1 && C[9] === 0 && C[10] === 0);
+    if (!glb || !ok(batB, 2)) return null;
+    const { P, C } = glb;
+    const camValid = gen5CamValid(P, C);
     const out = { vb: 0, fc: null, keys: 0, P, C, camValid, field: false };
     if (!ptr) return out;
     const o = read(ptr.obj, 0x54);
@@ -217,7 +262,7 @@ export function dsReadFrame(t, read, ptr) {
     if (!ok(o, 0x54) || !ok(z, 2) || u32(o, 8) !== 0xff) return out;
     const zone = u16(z, 0);
     const bat = u16(batB, 0);
-    const running = glbOk && bat === t.overworldVal && zone < 1000 ? 1 : 0;
+    const running = bat === t.overworldVal && zone < 1000 ? 1 : 0;
     const objCode = u32(o, 0x0c);
     const oc = t.objCodes;
     const gender = oc ? (oc.female.has(objCode) ? 1 : 0) : (objCode === 0xe8 || objCode === 0xec || objCode === 0xf0 ? 1 : 0);
@@ -314,6 +359,7 @@ export class Displayed {
     this.cur = null;
     this.seq = 0;
     this.badCam = 0;
+    this.badParity = 0;
   }
   _pickFrame(f) {
     const target = f - this.frameLag;
@@ -333,19 +379,30 @@ export class Displayed {
       if (this.frames.length && f < this.frames[this.frames.length - 1].f) {
         this.frames = [];
         this.badCam = 0;
+        this.badParity = 0;
+      }
+      if (r.running === 0 || r.field === false) {
+        this.frames = [];
+        this.badCam = 0;
+        this.badParity = 0;
+        this.cur = r;
+        return this.cur;
       }
       if (r.camValid === false) {
         this.badCam++;
-        if (this.badCam >= 4 || !this.frames.length) {
+        this.badParity |= Number.isFinite(frameNo) ? 1 << (f & 1) : 3;
+        const last = this.frames[this.frames.length - 1]?.r;
+        if (!last || (r.map !== undefined && last.map !== undefined && r.map !== last.map) || (this.badCam >= 4 && this.badParity === 3)) {
           this.frames = [];
           this.cur = r.running ? { ...r, running: 0 } : r;
           return this.cur;
         }
         const { pick, freshEnough } = this._pickFrame(f);
-        this.cur = freshEnough ? pick.r : this.frames[this.frames.length - 1].r;
+        this.cur = freshEnough ? pick.r : last;
         return this.cur;
       }
       this.badCam = 0;
+      this.badParity = 0;
       if (this.frames.length && this.frames[this.frames.length - 1].f === f) this.frames[this.frames.length - 1].r = r;
       else {
         this.frames.push({ f, r });
@@ -379,6 +436,7 @@ export class Displayed {
     this.cur = null;
     this.seq = 0;
     this.badCam = 0;
+    this.badParity = 0;
   }
 }
 
@@ -415,8 +473,9 @@ export function project(m, x, y, z, { wide = false } = {}) {
 export function billboard(m, x, y, z, w = 32, h = 32, foot = 4, opts = undefined) {
   const p = project(m, x, y, z, opts);
   if (!p) return null;
-  const k = p.s;
-  const kw = p.sx ?? k;
+  const sc = opts?.scale ?? 1;
+  const k = p.s * sc;
+  const kw = (p.sx ?? p.s) * sc;
   return { x: p.x - (w / 2) * kw, y: p.y - (h - foot) * k, w: w * kw, h: h * k, k, kw, foot: p.y + foot * k, cx: p.x };
 }
 

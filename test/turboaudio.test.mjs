@@ -1727,3 +1727,48 @@ test('DS dsSfx preserves state across silent SFX gaps, clamps peaks to [-1, 1], 
   assert.ok(maxDiff < 1e-6, `1x hold window does not mix inL via dsSfx path (maxDiff ${maxDiff})`);
 });
 
+test('DS dsSfx resumes suspended looping battle BGM across finite level-up fanfare and song-suspend gap', () => {
+  const m = new TurboMixer(SR, { seconds: 10 });
+  const battleSeq = Uint8Array.from([0xfe, 1, 0, 0xe1, 120, 0, 0x81, 0, 69, 127, 48, 0x94, 8, 0, 0]);
+  const lvupSeq = Uint8Array.from([0xfe, 1, 0, 0xe1, 120, 0, 0x81, 0, 76, 127, 24, 0xff]);
+  const programs = [[{ kind: 'psg', lo: 0, hi: 127, base: 69, a: 127, d: 127, s: 127, r: 127, pan: 64, duty: 3 }]];
+  const battlePack = { id: 10, vol: 127, loops: true, seq: battleSeq, programs, waves: [] };
+  const lvupPack = { id: 11, vol: 127, loops: false, seq: lvupSeq, programs, waves: [] };
+
+  m.command({ type: 'mode', mode: 'music' });
+  m.command({ type: 'sdat-ready' });
+  m.command({ type: 'song', key: 'm10' });
+  m.command({ type: 'sdat', key: 'm10', pack: battlePack });
+  m.command({ type: 'sdat', key: 'm11', pack: lvupPack });
+  m.command({ type: 'ds-sfx', on: true });
+  m.command({ type: 'speed', ratio: 2 });
+
+  const zeros = new Float32Array(BLOCK);
+  const oL = new Float32Array(BLOCK);
+  const oR = new Float32Array(BLOCK);
+  for (let b = 0; b < 30; b++) m.process(zeros, zeros, oL, oR, BLOCK);
+
+  const battlePlayer = m.synth.cur.player;
+  const ticksBefore = battlePlayer.ticks;
+  assert.ok(ticksBefore > 0);
+  assert.equal(m.playing().src, 'sdat');
+
+  // Switch to level-up fanfare, then simulate brief IPC silence/suspend before resuming battle BGM.
+  m.command({ type: 'song', key: 'm11' });
+  for (let b = 0; b < 10; b++) m.process(zeros, zeros, oL, oR, BLOCK);
+  assert.equal(m.synth.suspended?.player, battlePlayer);
+
+  m.command({ type: 'song-suspend' });
+  for (let b = 0; b < 5; b++) m.process(zeros, zeros, oL, oR, BLOCK);
+  assert.equal(m.noStream, false);
+  assert.equal(m.synth.suspended?.player, battlePlayer);
+
+  m.command({ type: 'song', key: 'm10', force: true });
+  assert.equal(m.synth.cur.player, battlePlayer);
+  assert.ok(m.synth.cur.player.ticks >= ticksBefore);
+  for (let b = 0; b < 10; b++) m.process(zeros, zeros, oL, oR, BLOCK);
+  assert.ok(m.synth.cur.player.ticks > ticksBefore);
+  assert.equal(m.playing().src, 'sdat');
+  assert.equal(m.noStream, false);
+});
+

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { validDsScale, validGfxLook, validDsTouchMode, hostArgs, findSdatRange } from '../server/lib/native.mjs';
 import { dsWideAddr, applyDsWideRam, RATIO_4_3, RATIO_16_9 } from '../web/lib/dswide.mjs';
-import { dsWorldTable, dsPointers, dsWatchRanges, dsReadFrame, Displayed, dsPlayer, dsDrawable, DS_FAMILIES, findG3dGlb } from '../shared/worldds.mjs';
+import { dsWorldTable, dsPointers, dsWatchRanges, dsReadFrame, Displayed, billboard, dsPlayer, dsDrawable, DS_FAMILIES, findG3dGlb } from '../shared/worldds.mjs';
 import { FAMILIES } from '../shared/world.mjs';
 import { linkWith } from '../shared/playtogether.mjs';
 
@@ -293,4 +293,189 @@ test('Gen 5 Black/White 1 Shared World table, heap-scanned MMDL reader, objCodes
   adv.setUint32(20, 0x08000000, true); // outside Main RAM
   assert.equal(findG3dGlb(arm9), 0);
   assert.equal(findG3dGlb(new Uint8Array(32)), 0);
+});
+
+test('BW1 billboardScale, billboardFoot, and billboardDepth match rendered player sprite size and placement', () => {
+  const addresses = JSON.parse(readFileSync(new URL('../shared/data/addresses.json', import.meta.url), 'utf8'));
+  const entry = (id) => addresses.games.find((g) => g.id === id);
+  const tB = dsWorldTable(entry('black_us'));
+  const tW = dsWorldTable(entry('white_us'));
+  for (const t of [tB, tW]) {
+    assert.equal(t.scale, 0.906);
+    assert.equal(t.foot, 1.5);
+    assert.equal(t.toward, 16);
+  }
+
+  const ram = new Uint8Array(0x400000);
+  const dv = new DataView(ram.buffer);
+  const w32 = (a, v) => dv.setUint32(a - 0x02000000, v >>> 0, true);
+  const w16 = (a, v) => dv.setUint16(a - 0x02000000, v & 0xffff, true);
+  w16(0x022592B2, 389);
+  w16(0x021D0798, 0x2800);
+  w32(0x02148B4C + 8 + 0, Math.round(2.0657 * 4096));
+  w32(0x02148B4C + 8 + 20, Math.round(2.7539 * 4096));
+  w32(0x02148B4C + 8 + 44, -4096);
+  w32(0x02148B4C + 0x4C + 0, 4096);
+  w32(0x02148B4C + 0x4C + 16, Math.round(0.6074 * 4096));
+  w32(0x02148B4C + 0x4C + 20, Math.round(0.7942 * 4096));
+  w32(0x02148B4C + 0x4C + 28, Math.round(-0.7942 * 4096));
+  w32(0x02148B4C + 0x4C + 32, Math.round(0.6074 * 4096));
+  w32(0x02148B4C + 0x4C + 36, -12520 * 4096);
+  w32(0x02148B4C + 0x4C + 40, Math.round(9521.5 * 4096));
+  w32(0x02148B4C + 0x4C + 44, Math.round(-7521.2 * 4096));
+
+  const mmdl = 0x022526E4;
+  w32(mmdl + 0x00, 0x23);
+  w32(mmdl + 0x08, 0xff);
+  w32(mmdl + 0x0c, 1);
+  w16(mmdl + 0x18, 1);
+  w16(mmdl + 0x3c, 782);
+  w16(mmdl + 0x40, 749);
+  w32(mmdl + 0x44, 12520 * 4096);
+  w32(mmdl + 0x48, 0);
+  w32(mmdl + 0x4c, 11992 * 4096);
+
+  const read = (a, n) => ram.subarray(a - 0x02000000, a - 0x02000000 + n);
+  const ptr = dsPointers(tB, read);
+  const fr = dsReadFrame(tB, read, ptr);
+  const bb = billboard(fr, 12520, 0, 11992, 32, 32, tB.foot, { scale: tB.scale });
+  assert.equal(Math.round(bb.w), 32);
+  assert.equal(Math.round(bb.h), 32);
+  assert.equal(Math.round(bb.x), 112);
+  assert.equal(Math.round(bb.y), 68);
+  assert.ok(Math.abs(bb.k - 1) < 0.03);
+
+  const bbWide = billboard(fr, 12520, 0, 11992, 32, 32, tB.foot, { wide: true, scale: tB.scale });
+  assert.equal(Math.round(bbWide.w), 32);
+  assert.equal(Math.round(bbWide.h), 32);
+  assert.equal(Math.round(bbWide.x), 155);
+  assert.equal(Math.round(bbWide.y), 68);
+});
+
+test('BW1 dsPointers widens heap scan, rejects zero/stale MMDLs, keeps valid prev, and handles ledge jumps', () => {
+  const addresses = JSON.parse(readFileSync(new URL('../shared/data/addresses.json', import.meta.url), 'utf8'));
+  const tB = dsWorldTable(addresses.games.find((g) => g.id === 'black_us'));
+  const ram = new Uint8Array(0x400000);
+  const dv = new DataView(ram.buffer);
+  const w32 = (a, v) => dv.setUint32(a - 0x02000000, v >>> 0, true);
+  const w16 = (a, v) => dv.setUint16(a - 0x02000000, v & 0xffff, true);
+  const writeMmdl = (addr, { flags = 0x23, id = 0xff, code = 1, facing = 1, tx = 0, tz = 0, x = 0, y = 0, z = 0 }) => {
+    w32(addr + 0x00, flags);
+    w32(addr + 0x08, id);
+    w32(addr + 0x0c, code);
+    w16(addr + 0x18, facing);
+    w16(addr + 0x3c, tx);
+    w16(addr + 0x40, tz);
+    w32(addr + 0x44, Math.round(x * 4096));
+    w32(addr + 0x48, Math.round(y * 4096));
+    w32(addr + 0x4c, Math.round(z * 4096));
+  };
+  const setNuvemaCam = () => {
+    w32(0x02148B4C + 8 + 0, Math.round(2.0657 * 4096));
+    w32(0x02148B4C + 8 + 20, Math.round(2.7539 * 4096));
+    w32(0x02148B4C + 8 + 44, -4096);
+    w32(0x02148B4C + 0x4C + 0, 4096);
+    w32(0x02148B4C + 0x4C + 16, Math.round(0.6074 * 4096));
+    w32(0x02148B4C + 0x4C + 20, Math.round(0.7942 * 4096));
+    w32(0x02148B4C + 0x4C + 28, Math.round(-0.7942 * 4096));
+    w32(0x02148B4C + 0x4C + 32, Math.round(0.6074 * 4096));
+    w32(0x02148B4C + 0x4C + 36, -12520 * 4096);
+    w32(0x02148B4C + 0x4C + 40, Math.round(9521.5 * 4096));
+    w32(0x02148B4C + 0x4C + 44, Math.round(-7521.2 * 4096));
+  };
+  setNuvemaCam();
+
+  // Zero-coordinate false positive and stale lower-address MMDL are skipped in favor of live MMDL above 0x02260000
+  writeMmdl(0x02210000, { code: 1, tx: 0, tz: 0, x: 0, z: 0 });
+  const stale = 0x02242000;
+  writeMmdl(stale, { code: 1, tx: 5, tz: 5, x: 88, z: 88 });
+  const live = 0x02298400;
+  writeMmdl(live, { code: 1, tx: 782, tz: 749, x: 12520, z: 11992 });
+
+  const read = (a, n) => ram.subarray(a - 0x02000000, a - 0x02000000 + n);
+  assert.deepEqual(dsPointers(tB, read), { obj: live, zoneAddr: 0x022592B2 });
+
+  // prev sticks when still valid and on-screen; switches from stale off-screen prev when live MMDL is on-screen
+  assert.deepEqual(dsPointers(tB, read, { obj: live, zoneAddr: 0x022592B2 }), { obj: live, zoneAddr: 0x022592B2 });
+  assert.deepEqual(dsPointers(tB, read, { obj: stale, zoneAddr: 0x022592B2 }), { obj: live, zoneAddr: 0x022592B2 });
+
+  // Pan camera off-screen (no on-screen MMDL): keep prev rather than dropping pointer during cutscenes
+  w32(0x02148B4C + 0x4C + 36, -50000 * 4096);
+  assert.deepEqual(dsPointers(tB, read, { obj: stale, zoneAddr: 0x022592B2 }), { obj: stale, zoneAddr: 0x022592B2 });
+
+  // Ledge-jump offset (36 units from tile center) still validates
+  setNuvemaCam();
+  w32(live + 0x44, (782 * 16 + 8 + 36) * 4096);
+  assert.deepEqual(dsPointers(tB, read), { obj: live, zoneAddr: 0x022592B2 });
+});
+
+test('BW1 dsReadFrame accepts orthographic projections and keeps running=1 on transient bad matrices', () => {
+  const addresses = JSON.parse(readFileSync(new URL('../shared/data/addresses.json', import.meta.url), 'utf8'));
+  const tB = dsWorldTable(addresses.games.find((g) => g.id === 'black_us'));
+  const ram = new Uint8Array(0x400000);
+  const dv = new DataView(ram.buffer);
+  const w32 = (a, v) => dv.setUint32(a - 0x02000000, v >>> 0, true);
+  const w16 = (a, v) => dv.setUint16(a - 0x02000000, v & 0xffff, true);
+  w16(0x022592B2, 389);
+  w16(0x021D0798, 0x2800);
+  const mmdl = 0x022526E4;
+  w32(mmdl + 0x00, 0x23);
+  w32(mmdl + 0x08, 0xff);
+  w32(mmdl + 0x0c, 1);
+  w16(mmdl + 0x18, 1);
+  w16(mmdl + 0x3c, 5);
+  w16(mmdl + 0x40, 5);
+  w32(mmdl + 0x44, 88 * 4096);
+  w32(mmdl + 0x4c, 88 * 4096);
+
+  // Orthographic projection P[0]=0.0078, P[5]=0.0104, P[11]=0, P[15]=1 with rotated C
+  w32(0x02148B4C + 8 + 0, Math.round(0.0078 * 4096));
+  w32(0x02148B4C + 8 + 20, Math.round(0.0104 * 4096));
+  w32(0x02148B4C + 8 + 44, 0);
+  w32(0x02148B4C + 8 + 60, 4096);
+  w32(0x02148B4C + 0x4C + 0, 4096);
+  w32(0x02148B4C + 0x4C + 16, Math.round(0.6428 * 4096));
+  w32(0x02148B4C + 0x4C + 20, Math.round(0.7660 * 4096));
+  w32(0x02148B4C + 0x4C + 28, Math.round(-0.7660 * 4096));
+  w32(0x02148B4C + 0x4C + 32, Math.round(0.6428 * 4096));
+
+  const read = (a, n) => ram.subarray(a - 0x02000000, a - 0x02000000 + n);
+  const ptr = { obj: mmdl, zoneAddr: 0x022592B2 };
+  const ortho = dsReadFrame(tB, read, ptr);
+  assert.equal(ortho.camValid, true);
+  assert.equal(ortho.running, 1);
+
+  // Zeroed P sets camValid: false without dropping running on a single frame; Displayed suppresses after 4 across parities
+  w32(0x02148B4C + 8 + 0, 0);
+  w32(0x02148B4C + 8 + 20, 0);
+  w32(0x02148B4C + 8 + 60, 0);
+  const badP = dsReadFrame(tB, read, ptr);
+  assert.equal(badP.camValid, false);
+  assert.equal(badP.running, 1);
+
+  const disp = new Displayed({ frameLag: 2 });
+  disp.feed(ortho, 10);
+  for (let f = 11; f <= 13; f++) assert.equal(disp.feed(badP, f).running, 1);
+  assert.equal(disp.feed(badP, 14).running, 0);
+});
+
+test('Displayed survives fast-forward single-parity camValid=false streaks and clears on map change or battle', () => {
+  const disp = new Displayed({ frameLag: 2 });
+  const good = (v, map = 389) => ({ fc: null, camValid: true, running: 1, field: true, map, C: [v] });
+  const bad = (map = 389) => ({ fc: null, camValid: false, running: 1, field: true, map, C: [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -128] });
+
+  assert.equal(disp.feed(good(10), 100).C[0], 10);
+  for (let f = 102; f <= 116; f += 2) {
+    const shown = disp.feed(bad(), f);
+    assert.equal(shown.running, 1, `frame ${f} must keep running=1`);
+    assert.equal(shown.C[0], 10);
+  }
+
+  // A map change on a camValid=false frame drops immediately rather than reusing an old map's camera
+  assert.equal(disp.feed(bad(390), 118).running, 0);
+
+  // Recover on new map, then explicit running=0 (battle) clears immediately
+  assert.equal(disp.feed(good(20, 390), 119).running, 1);
+  const battle = { fc: null, camValid: true, running: 0, field: true, map: 390, C: [20] };
+  assert.equal(disp.feed(battle, 120).running, 0);
 });
