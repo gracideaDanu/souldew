@@ -543,7 +543,10 @@ export class TurboMixer {
       // the measured speed: a machine that can't hold 4× (≈2.7×) gives sound sped up 2.7×, not 4×
       if (this.turbo && m.ratio > 0) this.real = this.real ? this.real * 0.7 + m.ratio * 0.3 : m.ratio; // (measurement noise)
     } else if (m.type === 'song') {
-      this.songKey(m.key ?? null);
+      this.songKey(m.key ?? null, { force: !!m.force });
+    } else if (m.type === 'song-suspend') {
+      this.synth?.suspend();
+      this.retarget();
     } else if (m.type === 'sdat-ready') {
       if (!this.synth) this.synth = new SdatSynth(this.sr, { gain: SYNTH_GAIN });
       if (this.key) this.synth.song(this.key);
@@ -731,10 +734,17 @@ export class TurboMixer {
    * The first key (after the start or a loaded state) is a change too: what played before it – the title screen, the
    * place before the jump – is not filed under it.
    */
-  songKey(key) {
-    if (key == null || key === this.key) return;
+  songKey(key, { force = false } = {}) {
+    if (key == null) return;
+    if (key === this.key) {
+      if (force && this.synth) {
+        this.synth.song(key, { force: true });
+        this.retarget();
+      }
+      return;
+    }
     this.key = key;
-    this.synth?.song(key);
+    this.synth?.song(key, { force });
     // The key arrives a moment after the music changed (read every 100 ms, plus the sound’s own latency): a search
     // whose stretch reaches into that time may already have the new song at its end – it's dropped, not kept for the
     // old song. And the new stretch leaves out its first moments (the old song can still be fading there).
@@ -1605,7 +1615,7 @@ export class TurboMixer {
       while (i < n && inL[i] === 0 && inR[i] === 0) i++;
       if (i === n) inL = inR = null;
     }
-    const dsSfxActive = this.dsSfx && this.turbo && this.mode === 'music' && this.syn.t > 0;
+    const dsSfxActive = this.dsSfx && this.turbo && this.mode === 'music' && (this.syn.t > 0 || !!this.synth?.suspended);
     if (!dsSfxActive) {
       if (this.turbo && this.mode === 'music' && !this.paused && !this.skip) this.judgeChop(inL, inR, n);
       if (inL) this.record(inL, inR, n);

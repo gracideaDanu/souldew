@@ -182,6 +182,7 @@ function worldDs(host, t, gfx) {
     }
     return wide;
   }
+  const bbOpts = (wide) => (wide || t.scale !== 1 ? { ...(wide ? { wide: true } : {}), ...(t.scale !== 1 ? { scale: t.scale } : {}) } : undefined);
 
   /** A frame as a canvas – lit like the field (`lit`: the tint applies; the masks stay as they are). */
   const canvasOf = (rgba, w, h, lit = true) => {
@@ -234,7 +235,7 @@ function worldDs(host, t, gfx) {
   const reader = () => (watched?.bytes ? chainReaders(rangeReader(watched.ranges, watched.bytes), mirror) : mirror);
   const active = () => cfg.enabled || (cfg.follow && !!cfg.lead && !!gfx.followers && t.followers !== 'overworld');
   function rewatch(force = false) {
-    const p = dsPointers(t, mirror);
+    const p = dsPointers(t, reader(), ptr);
     const key = `${p ? Object.values(p).join(':') : '-'}:${active()}`;
     if (!force && key === ptrKey) return;
     ptrKey = key;
@@ -327,13 +328,13 @@ function worldDs(host, t, gfx) {
     ctx.clearRect(0, 0, screen.w, screen.h);
     // everything as billboards, far to near by their feet on the picture
     const sprites = [];
-    const projOpts = wide ? { wide: true } : undefined;
+    const bOpts = bbOpts(wide);
     if (can) {
       for (const p of list) {
         if (!p.here) continue;
         const sheet = sheetFor(p.s.kind, p.s.gender);
         const [sx, sy] = snap(p.slot, p.s.x, p.s.y);
-        const bb = billboard(m, sx, p.s.h ?? me?.h ?? 0, sy, sheet.w, sheet.h, t.foot, projOpts);
+        const bb = billboard(m, sx, p.s.h ?? me?.h ?? 0, sy, sheet.w, sheet.h, t.foot, bOpts);
         if (!bb || bb.x > screen.w + 8 || bb.x + bb.w < -8 || bb.y > screen.h + 8 || bb.y + bb.h < -24) continue;
         sprites.push({ type: 'partner', slot: p.slot, s: p.s, sheet, bb, at: [sx, p.s.h ?? me?.h ?? 0, sy] });
         const f = followers.get(p.slot)?.last;
@@ -349,13 +350,13 @@ function worldDs(host, t, gfx) {
     if (can) {
       for (const tb of tg.tombs || []) {
         if (tb.fam !== t.fam || tb.map !== key) continue;
-        const bb = billboard(m, tb.x, tb.h ?? me?.h ?? 0, tb.y, tombSheet().w, tombSheet().h, t.foot, projOpts);
+        const bb = billboard(m, tb.x, tb.h ?? me?.h ?? 0, tb.y, tombSheet().w, tombSheet().h, t.foot, bOpts);
         if (bb && bb.x < screen.w + 8 && bb.x + bb.w > -8 && bb.y < screen.h + 8 && bb.y + bb.h > -8) sprites.push({ type: 'tomb', slot: tb.slot, id: tb.id, sheet: tombSheet(), bb, at: [tb.x, tb.h ?? me?.h ?? 0, tb.y] });
       }
     }
     // the local player: partners behind them lose what the player's figure covers (their own sheet, every frame of
     // the direction they face – the game draws one of those)
-    const localBb = me ? billboard(m, me.x, me.h, me.y, 32, 32, t.foot, projOpts) : null;
+    const localBb = me ? billboard(m, me.x, me.h, me.y, 32, 32, t.foot, bOpts) : null;
     const localMask = me && localBb ? silhouette(sheetFor(me.kind, me.gender), me.facing) : null;
     const order = { tomb: 0, follower: 1 };
     sprites.sort((a, b) => a.bb.foot - b.bb.foot || (order[a.type] ?? 2) - (order[b.type] ?? 2));
@@ -371,7 +372,7 @@ function worldDs(host, t, gfx) {
       // (and you, and HGSS's Pokémon behind you: the light is measured off them)
       const fm = shown?.follow;
       const fs = fm?.active ? followerFor({ species: fm.species }) : null;
-      const fbb = fs ? billboard(m, fm.x, fm.y, fm.z, fs.w, fs.h, t.foot, projOpts) : null;
+      const fbb = fs ? billboard(m, fm.x, fm.y, fm.z, fs.w, fs.h, t.foot, bOpts) : null;
       askDepth([...sprites, ...(localBb ? [{ bb: localBb }] : []), ...(fbb ? [{ bb: fbb }] : [])]);
     }
     // names and bubbles
@@ -469,8 +470,9 @@ function worldDs(host, t, gfx) {
     const tries = [{ sheet, i: dsAvatarFrame(sheet, me.facing, false, 0, 0, me.kind), at: [me.x, me.h, me.y] }];
     if (fsheet?.kind === 'overworld') tries.push({ sheet: fsheet, i: dsFollowerFrame(fsheet, [DIR.N, DIR.S, DIR.W, DIR.E][fm.facing], false, 0), at: [fm.x, fm.y, fm.z] });
     const projOpts = wide ? { wide: true } : undefined;
+    const bOpts = bbOpts(wide);
     for (const tr of tries) {
-      const bb = billboard(shown, tr.at[0], tr.at[1], tr.at[2], tr.sheet.w, tr.sheet.h, t.foot, projOpts);
+      const bb = billboard(shown, tr.at[0], tr.at[1], tr.at[2], tr.sheet.w, tr.sheet.h, t.foot, bOpts);
       if (!bb || Math.abs(bb.k - 1) > 0.03) continue;
       // (with the depth: only the pixels at that sprite's depth – something may stand in front of it)
       let keep = null;
@@ -539,7 +541,7 @@ function worldDs(host, t, gfx) {
 
   function addFollower(list, slot, f, sheet, lead, h, wide = false) {
     const [fx, fy] = snap(`f:${slot}`, f.x, f.y);
-    const bb = billboard(shown, fx, h, fy, sheet.w, sheet.h, t.foot, wide ? { wide: true } : undefined);
+    const bb = billboard(shown, fx, h, fy, sheet.w, sheet.h, t.foot, bbOpts(wide));
     if (!bb) return;
     list.push({ type: 'follower', slot, f, sheet, lead, bb, at: [fx, h, fy] });
   }
@@ -650,7 +652,7 @@ function worldDs(host, t, gfx) {
     const me = dsPlayer(t, r);
     // seen wherever we stand in the field – also while a menu or a message is open here; not in a battle or a menu
     // screen (the field's child program), nor while the field isn't running (a map loading)
-    const onField = !!me && !!r?.running && !!r.parent && !r.child;
+    const onField = !!me && !!r?.running && (t.gen !== 5 || !!shown?.running) && !!r.parent && !r.child;
     // (diagnostics: every switch between on the field and away, with the reading that made it)
     if (onField !== lastOnField) {
       lastOnField = onField;
@@ -714,7 +716,7 @@ function worldDs(host, t, gfx) {
       cfg = { ...cfg, ...c, players: c.players || cfg.players, labels: c.labels || cfg.labels, actions: c.actions || cfg.actions };
       ui.prune();
       if (!cfg.enabled) ui.closeMenu();
-      rewatch(true);
+      rewatch();
     },
     partner(slot, wire) {
       if (stopped || slot === cfg.me) return;

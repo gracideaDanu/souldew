@@ -471,7 +471,7 @@ layout();
 // ROM's own sound archive (lib/sdat-worker.mjs), as in player.html.
 const MAX_SOUND_RATIO = 16; // the host speeds its fast-forward sound up at most this much
 const workletMode = (m) => (m === 'pitch' ? 'plain' : m === 'music-sfx' ? 'music' : m);
-const audio = { ctx: null, node: null, gain: null, key: null, ipcKey: null, ramKey: null, dsStream: false, dsUnknownSeq: false, lastDsSeq: null, events: [], subs: new Set(), probes: [], exact: false };
+const audio = { ctx: null, node: null, gain: null, key: null, ipcKey: null, ipcSilent: false, ipcStopTimer: 0, ramKey: null, dsStream: false, dsUnknownSeq: false, lastDsSeq: null, events: [], subs: new Set(), probes: [], exact: false };
 function tellAudio(m) {
   audio.node?.port.postMessage(m);
 }
@@ -552,18 +552,21 @@ function syncHostAudioMode() {
   tellAudio({ type: 'ds-sfx', on: dsSfxOn });
   cmd(CMD.AUDIO_MODE, u32(dsSfxOn ? 2 : st.turboAudio === 'pitch' ? 1 : 0));
 }
-function applyEffectiveSong() {
-  const next = audio.ipcKey || audio.ramKey;
-  if (next !== audio.key) {
+function applyEffectiveSong({ force = false } = {}) {
+  const next = audio.ipcKey || (sdat.ready && audio.lastDsSeq ? null : audio.ramKey);
+  if (next && (next !== audio.key || force)) {
     audio.key = next;
-    if (next) {
-      tellAudio({ type: 'song', key: next });
-      sdatSong(next);
-    }
+    tellAudio({ type: 'song', key: next, ...(force ? { force: true } : {}) });
+    sdatSong(next);
+  } else if (!next && !(sdat.ready && audio.lastDsSeq)) {
+    audio.key = null;
   }
   syncHostAudioMode();
 }
 function clearDsSeq({ resetKey = false } = {}) {
+  clearTimeout(audio.ipcStopTimer);
+  audio.ipcStopTimer = 0;
+  audio.ipcSilent = false;
   audio.ipcKey = null;
   audio.dsStream = false;
   audio.dsUnknownSeq = false;
@@ -577,27 +580,45 @@ function clearDsSeq({ resetKey = false } = {}) {
 function applyDsSeq(ev) {
   audio.lastDsSeq = ev || null;
   if (!ev) return;
+  clearTimeout(audio.ipcStopTimer);
+  audio.ipcStopTimer = 0;
   audio.dsStream = !!ev.stream;
+  let force = false;
   if (ev.stream) {
+    audio.ipcSilent = false;
     audio.ipcKey = null;
     audio.dsUnknownSeq = false;
+    audio.key = null;
+    tellAudio({ type: 'song-suspend' });
   } else if (ev.active && ev.crc) {
     if (sdat.ready) {
       const id = sdat.crcToId.get(ev.crc >>> 0);
       if (id !== undefined) {
+        force = audio.ipcSilent;
+        audio.ipcSilent = false;
         audio.ipcKey = `m${id}`;
         audio.dsUnknownSeq = false;
       } else {
+        audio.ipcSilent = false;
         audio.ipcKey = null;
         audio.dsUnknownSeq = true;
+        audio.key = null;
+        tellAudio({ type: 'song-suspend' });
       }
     }
   } else if (!ev.active && !ev.crc) {
-    // brief fade/transition or stopped music: clear IPC track so overworld fallback can resume cleanly
-    audio.ipcKey = null;
+    // Brief pause/transition (e.g. ME jingle gap or BGM paused for level-up): keep dsSfx/IPC active briefly,
+    // then suspend looping BGM in SdatSynth without clobbering audio.key with stale ramKey ('battle'/overworld).
+    audio.ipcSilent = true;
     audio.dsUnknownSeq = false;
+    if (sdat.ready && audio.ipcKey) {
+      audio.ipcStopTimer = setTimeout(() => {
+        audio.ipcStopTimer = 0;
+        if (audio.ipcSilent) tellAudio({ type: 'song-suspend' });
+      }, 200);
+    }
   }
-  applyEffectiveSong();
+  applyEffectiveSong({ force });
 }
 function startSdat() {
   if (SYSTEM !== 'nds' || sdat.worker || typeof Worker !== 'function' || !q.get('rom')) return;

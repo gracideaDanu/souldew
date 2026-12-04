@@ -2,7 +2,7 @@
 // mixer plays it – on a small archive built here (a sine sample, PSG, a drum set, a key split, ADPCM).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nitroFiles, findSdat, songPack, decodeSwav, parseBank, crc32, sseqCrcMap } from '../web/lib/sdat.mjs';
+import { nitroFiles, findSdat, songPack, decodeSwav, parseBank, crc32, sseqCrcMap, sseqLoops } from '../web/lib/sdat.mjs';
 import { SseqPlayer, SdatSynth } from '../web/lib/sdat-synth.mjs';
 import { TurboMixer } from '../web/lib/turboaudio.mjs';
 
@@ -335,4 +335,89 @@ test('crc32 & sseqCrcMap: standard IEEE CRC32, ignores FAT trailing padding, pre
   assert.equal(map.get(exactCrc), 1, 'matches SSEQ header size regardless of FAT padding and picks lower player');
   assert.equal(map.get(crc32(padded)), undefined, 'never hashes trailing FAT padding bytes');
   assert.equal(map.get(crc32(raw2)), 2);
+});
+
+test('sseqLoops distinguishes finite fanfares and bounded calls from looping BGM tracks', () => {
+  assert.equal(sseqLoops(new Uint8Array(TWO_NOTES)), false);
+  assert.equal(sseqLoops(Uint8Array.from([0xff])), false);
+  assert.equal(sseqLoops(Uint8Array.from([0x81, 0, 0xd4, 2, 69, 127, 24, 0xfc, 0xff])), false); // bounded 0xD4 loop
+  assert.equal(sseqLoops(Uint8Array.from([0x95, 5, 0, 0, 0xff, 69, 127, 24, 0xfd])), false); // non-cyclic subroutine
+  assert.equal(sseqLoops(Uint8Array.from([0x81, 0, 69, 127, 24, 0x94, 2, 0, 0])), true); // backward 0x94 jump
+  assert.equal(sseqLoops(Uint8Array.from([0x81, 0, 0xd4, 0, 69, 127, 24, 0xfc])), true); // infinite 0xD4 0 loop
+  assert.equal(sseqLoops(Uint8Array.from([0xfe, 3, 0, 0x93, 1, 9, 0, 0, 0xff, 69, 127, 24, 0x94, 9, 0, 0])), true); // track 1 loops backward
+});
+
+test('SdatSynth suspends looping battle BGM during finite fanfare interrupts and resumes where it left off', () => {
+  const loopBgm = bytes([0xfe], le16(1), [0xe1], le16(120), [0x81, 0], [69, 127, 48], [0x94, 8, 0, 0]);
+  const otherBgm = bytes([0xfe], le16(1), [0xe1], le16(120), [0x81, 0], [57, 127, 48], [0x94, 8, 0, 0]);
+  const fanfare1 = TWO_NOTES;
+  const fanfare2 = bytes([0xfe], le16(1), [0xe1], le16(150), [0x81, 0], [72, 127, 24], [0xff]);
+  const sdat = findSdat(romWith(sdatFile([loopBgm, fanfare1, fanfare2, otherBgm])));
+
+  const syn = new SdatSynth(SR, { fade: 0.2 });
+  const L = new Float32Array(SR);
+  const R = new Float32Array(SR);
+  const packs = [0, 1, 2, 3].map((i) => songPack(sdat, i));
+  assert.equal(packs[0].loops, true);
+  assert.equal(packs[1].loops, false);
+  assert.equal(packs[2].loops, false);
+  assert.equal(packs[3].loops, true);
+  packs.forEach((p, i) => syn.add(`m${i}`, p));
+
+  syn.song('m0');
+  syn.render(L, R, Math.round(0.8 * SR), 1);
+  const battlePlayer = syn.cur.player;
+  const ticksBefore = battlePlayer.ticks;
+  assert.ok(ticksBefore > 0);
+
+  // Finite fanfare suspends battle BGM and plays immediately at full gain.
+  syn.song('m1');
+  assert.equal(syn.suspended?.key, 'm0');
+  assert.equal(syn.suspended?.player, battlePlayer);
+  assert.equal(syn.cur.key, 'm1');
+  assert.equal(syn.cur.g, 1);
+
+  // A second fanfare or forced replay of the same fanfare restarts the fanfare while keeping m0 suspended.
+  syn.render(L, R, Math.round(0.2 * SR), 1);
+  const firstFanfarePlayer = syn.cur.player;
+  syn.song('m1', { force: true });
+  assert.notEqual(syn.cur.player, firstFanfarePlayer);
+  assert.equal(syn.suspended?.player, battlePlayer);
+  syn.song('m2');
+  assert.equal(syn.suspended?.player, battlePlayer);
+
+  // Returning to m0 resumes the suspended SseqPlayer from where it paused, without resetting ticks.
+  syn.song('m0');
+  assert.equal(syn.suspended, null);
+  assert.equal(syn.cur.player, battlePlayer);
+  assert.ok(syn.cur.player.ticks >= ticksBefore);
+  syn.render(L, R, Math.round(0.2 * SR), 1);
+  assert.ok(syn.cur.player.ticks > ticksBefore);
+
+  // Explicit suspend() pauses looping m0 and resumes on forced re-trigger; suspend() on finite fanfare keeps playing.
+  const ticksMid = syn.cur.player.ticks;
+  syn.suspend();
+  assert.equal(syn.cur, null);
+  assert.equal(syn.suspended?.player, battlePlayer);
+  syn.song('m0', { force: true });
+  assert.equal(syn.cur.player, battlePlayer);
+  assert.ok(syn.cur.player.ticks >= ticksMid);
+
+  syn.song('m1');
+  const finiteCur = syn.cur;
+  syn.suspend();
+  assert.equal(syn.cur, finiteCur);
+
+  // Switching to another looping BGM drops the old suspended track, so returning later starts fresh.
+  syn.song('m3');
+  assert.equal(syn.suspended, null);
+  syn.song('m0');
+  assert.notEqual(syn.cur.player, battlePlayer);
+
+  // song(null) clears both cur and suspended.
+  syn.song('m1');
+  assert.equal(syn.suspended?.key, 'm0');
+  syn.song(null);
+  assert.equal(syn.cur, null);
+  assert.equal(syn.suspended, null);
 });

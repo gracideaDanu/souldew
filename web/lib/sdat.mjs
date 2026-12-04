@@ -242,6 +242,83 @@ export function sequenceData(d) {
   return d.subarray(start);
 }
 
+/** True when an SSEQ command stream has a reachable infinite loop (backward jump, cycle, or loop_start 0). */
+export function sseqLoops(seq) {
+  if (!seq || !seq.length) return false;
+  const varlen = (p) => {
+    let n = 0;
+    while (n < 4 && p + n < seq.length && (seq[p + n] & 0x80)) n++;
+    return n + 1;
+  };
+  const argLen = (cmd, p) => {
+    if (cmd < 0x80) return 1 + varlen(p + 1);
+    if (cmd === 0x80 || cmd === 0x81) return varlen(p);
+    if (cmd === 0x93) return 4;
+    if (cmd === 0x94 || cmd === 0x95) return 3;
+    if (cmd >= 0xb0 && cmd <= 0xbd) return 3;
+    if (cmd >= 0xc0 && cmd <= 0xd6) return 1;
+    if (cmd === 0xe0 || cmd === 0xe1 || cmd === 0xe3) return 2;
+    if (cmd === 0xfe) return 2;
+    return 0;
+  };
+  const visitedTracks = new Set([0]);
+  const visitedPos = new Set();
+  const stack = [0];
+  while (stack.length) {
+    let p = stack.pop();
+    const path = new Set();
+    while (p >= 0 && p < seq.length) {
+      if (path.has(p)) return true;
+      if (visitedPos.has(p)) break;
+      visitedPos.add(p);
+      path.add(p);
+      const cmdPos = p;
+      let cmd = seq[p++];
+      let cond = false;
+      if (cmd === 0xa2) {
+        cond = true;
+        cmd = seq[p++];
+      }
+      if (cmd === 0xa0 || cmd === 0xa1) {
+        const extra = cmd === 0xa0 ? 4 : 1;
+        cmd = seq[p++];
+        if (cmd < 0x80 || cmd === 0x93 || (cmd >= 0xb0 && cmd <= 0xbd)) p += 1 + extra;
+        else if (cmd === 0x80 || cmd === 0x81 || cmd === 0x94 || cmd === 0x95 || (cmd >= 0xc0 && cmd <= 0xd6) || cmd === 0xe0 || cmd === 0xe1 || cmd === 0xe3 || cmd === 0xfe) p += extra;
+        continue;
+      }
+      if (cmd === 0xff || cmd === 0xfd) break;
+      if (cmd === 0x93) {
+        const tnum = seq[p];
+        const off = seq[p + 1] | (seq[p + 2] << 8) | (seq[p + 3] << 16);
+        p += 4;
+        if (!visitedTracks.has(tnum) && off < seq.length) {
+          visitedTracks.add(tnum);
+          stack.push(off);
+        }
+        continue;
+      }
+      if (cmd === 0x94) {
+        const off = seq[p] | (seq[p + 1] << 8) | (seq[p + 2] << 16);
+        if (off <= cmdPos) return true;
+        if (cond) {
+          if (off < seq.length && !visitedPos.has(off)) stack.push(off);
+          p += 3;
+        } else p = off;
+        continue;
+      }
+      if (cmd === 0x95) {
+        const off = seq[p] | (seq[p + 1] << 8) | (seq[p + 2] << 16);
+        p += 3;
+        if (off < seq.length && !visitedPos.has(off)) stack.push(off);
+        continue;
+      }
+      if (cmd === 0xd4 && seq[p] === 0) return true;
+      p += argLen(cmd, p);
+    }
+  }
+  return false;
+}
+
 /**
  * Everything the synthesizer needs for sequence `id`: { id, vol, seq, programs, waves } – programs index into
  * `waves` (decoded once per sample used). `cache` (a Map) keeps decoded samples between calls. null when the
@@ -274,7 +351,7 @@ export function songPack(sdat, id, cache = new Map()) {
     out.wave = waveIndex.get(ck);
     return out.wave >= 0 ? out : null;
   }).filter(Boolean));
-  return { id, vol: info.vol, seq: seq.slice(), programs, waves };
+  return { id, vol: info.vol, loops: sseqLoops(seq), seq: seq.slice(), programs, waves };
 }
 
 /**

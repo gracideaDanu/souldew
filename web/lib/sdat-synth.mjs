@@ -3,6 +3,7 @@
 // driver's envelopes (attack/decay/sustain/release), LFO, portamento, pitch bend, pan and its decibel volume
 // tables. Plain DSP without Web Audio types: it runs inside the turbo mixer (AudioWorklet or its fallback) and in
 // tests. Output is the music alone, at normal speed – no sound effects.
+import { sseqLoops } from './sdat.mjs';
 
 const UPDATE_HZ = 33513982 / (64 * 2728); // ≈ 191.97: how often the driver updates sequences and channels
 const AMPL_MIN = -92544; // envelope floor (-723 × 128): silent
@@ -578,8 +579,9 @@ export class SdatSynth {
     this.gain = gain;
     this.packs = new Map(); // key → pack (the latest few)
     this.waves = new Map(); // uid → decoded sample, shared by the songs that use it
-    this.cur = null; // { key, player, g, s }
+    this.cur = null; // { key, player, loops, g, s }
     this.old = null;
+    this.suspended = null; // { key, player } paused looping BGM kept across fanfare interrupts
     this.fadeLen = Math.round(fade * sampleRate);
     this.pendingKey = null;
     this.pendingAt = 0;
@@ -595,11 +597,15 @@ export class SdatSynth {
   /** A pack for `key` arrived (from the worker; samples this synth already has come as { uid } only). */
   add(key, pack) {
     if (!key || !pack) return;
-    pack = { ...pack, waves: pack.waves.map((w) => {
-      if (!w.uid) return w;
-      if (w.data) this.waves.set(w.uid, w);
-      return this.waves.get(w.uid) || null;
-    }) };
+    pack = {
+      ...pack,
+      loops: pack.loops ?? sseqLoops(pack.seq),
+      waves: pack.waves.map((w) => {
+        if (!w.uid) return w;
+        if (w.data) this.waves.set(w.uid, w);
+        return this.waves.get(w.uid) || null;
+      }),
+    };
     this.packs.delete(key);
     this.packs.set(key, pack);
     // (samples stay: the worker sends each one once, and a game's songs share a few banks – tens of MB at most)
@@ -607,21 +613,59 @@ export class SdatSynth {
     if (this.pendingKey === key) this.start(key, this.clock - this.pendingAt);
   }
 
-  /** The game's song changed: start that song (caught up by the time its pack took to arrive). */
-  song(key) {
-    if (this.cur?.key === key) return;
+  /** The game's song changed: start or resume that song (caught up by the time its pack took to arrive). */
+  song(key, { force = false } = {}) {
+    if (key == null) {
+      this.suspended = null;
+      this.pendingKey = null;
+      if (this.cur) {
+        this.old = { ...this.cur, g: this.cur.g, s: -1 / this.fadeLen };
+        this.cur = null;
+      }
+      return;
+    }
+    if (this.cur?.key === key && !(force && !this.cur.loops)) return;
     this.pendingKey = key;
     this.pendingAt = this.clock;
     if (this.cur) {
+      if (this.cur.loops) this.suspended = { key: this.cur.key, player: this.cur.player };
       this.old = { ...this.cur, g: this.cur.g, s: -1 / this.fadeLen };
       this.cur = null;
     }
-    if (key && this.packs.has(key)) this.start(key, 0);
+    if (this.suspended?.key === key || this.packs.has(key)) this.start(key, 0);
+  }
+
+  /** Pauses the current looping BGM (kept to resume later); lets a finite fanfare finish naturally. */
+  suspend() {
+    if (!this.cur) {
+      this.pendingKey = null;
+      return;
+    }
+    if (!this.cur.loops) return;
+    this.suspended = { key: this.cur.key, player: this.cur.player };
+    const fast = Math.min(this.fadeLen, Math.max(1, Math.round(0.03 * this.sr)));
+    this.old = { ...this.cur, g: this.cur.g, s: -1 / fast };
+    this.cur = null;
+    this.pendingKey = null;
   }
 
   start(key, late) {
+    if (this.suspended && this.suspended.key === key) {
+      const { player } = this.suspended;
+      this.suspended = null;
+      let g = this.old ? 0 : 1;
+      if (this.old && this.old.player === player) {
+        g = this.old.g;
+        this.old = null;
+      }
+      this.cur = { key, player, loops: true, g, s: g < 1 ? 1 / this.fadeLen : 0 };
+      this.pendingKey = null;
+      return;
+    }
     const pack = this.packs.get(key);
     if (!pack) return;
+    const loops = pack.loops ?? sseqLoops(pack.seq);
+    if (loops) this.suspended = null;
     const player = new SseqPlayer(pack, this.sr);
     // catch up: the song has been playing in the game for `late` samples already
     if (late > 0) {
@@ -632,7 +676,13 @@ export class SdatSynth {
         player.render(scratch, scratch, 0, n, 0);
       }
     }
-    this.cur = { key, player, g: this.old ? 0 : 1, s: this.old ? 1 / this.fadeLen : 0 };
+    if (!loops && this.old) {
+      const fast = Math.min(this.fadeLen, Math.max(1, Math.round(0.03 * this.sr)));
+      this.old.s = -1 / fast;
+      this.cur = { key, player, loops, g: 1, s: 0 };
+    } else {
+      this.cur = { key, player, loops, g: this.old ? 0 : 1, s: this.old ? 1 / this.fadeLen : 0 };
+    }
     this.pendingKey = null;
   }
 
