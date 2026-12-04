@@ -48,6 +48,8 @@ const ruleDefs = () => [
     hint: t('nz.blockExpHint', 'Stops Pokémon in Black / White / Black 2 / White 2 from gaining EXP once they reach the level cap.') },
   { key: 'gen6ExpShare', kind: 'check', section: 'clauses', label: t('nzr.gen6ExpShare', 'Gen 6–style Exp. Share (Gen 5)'),
     hint: t('nz.gen6ExpShareHint', 'In Black / White / Black 2 / White 2: participants gain 100% EXP and living bench Pokémon gain 50% each, unsplit.') },
+  { key: 'hmFromBag', kind: 'check', section: 'clauses', label: t('nzr.hmFromBag', 'Use HMs from bag (Gen 5)'),
+    hint: t('nz.hmFromBagHint', 'In Black / White / Black 2 / White 2: Cut, Surf, Strength, Waterfall and Dive prompts work as soon as you carry the HM in your bag – no need to teach the move.') },
   { key: 'noBattleItems', kind: 'check', section: 'hardcore', honour: true, label: t('nzr.noItems', 'No items in battle'), hint: t('nz.noItemsHint', 'Poké Balls and held items are fine.') },
   { key: 'setMode', kind: 'check', section: 'hardcore', honour: true, label: t('nzr.setMode', '“Set” battle style'), hint: t('nz.setModeHint', 'Battle style “Set” in the game options: no free switch after a knockout.') },
 ];
@@ -328,6 +330,8 @@ export function SoulLinkRules({ value: r, onChange, players: n = 2, variant = 'b
       variant === 'wizard' ? t('rules.blockExpHint', 'Stops Pokémon in Black / White / Black 2 / White 2 from gaining EXP once they reach the level cap.') : null),
     check('gen6ExpShare', t('rules.gen6ExpShare', 'Gen 6–style Exp. Share (Gen 5)'),
       variant === 'wizard' ? t('rules.gen6ExpShareHint', 'In Black / White / Black 2 / White 2: participants gain 100% EXP and living bench Pokémon gain 50% each, unsplit.') : null),
+    check('hmFromBag', t('rules.hmFromBag', 'Use HMs from bag (Gen 5)'),
+      variant === 'wizard' ? t('rules.hmFromBagHint', 'In Black / White / Black 2 / White 2: Cut, Surf, Strength, Waterfall and Dive prompts work as soon as you carry the HM in your bag – no need to teach the move.') : null),
     html`<div class="stack-s"><${RuleCheck} checked=${r.cheats} onChange=${(v) => set(cheatsSwitch(r, v))} disabled=${disabled} label=${t('rules.cheatsAll', 'Allow cheats')} hint=${n > 2
       ? t('rules.cheatsHintGroupAll', 'From the play screen’s cheats menu: items into the bag and money – pick which ones. Every use shows up in the log for all of you.')
       : t('rules.cheatsHintAll', 'From the play screen’s cheats menu: items into the bag and money – pick which ones. Every use shows up in the log for both of you.')} />
@@ -506,6 +510,9 @@ export function TogetherChoices({ value: r, onChange, disabled = false, hostName
         label=${t('nzr.cheatsAll', 'Allow cheats')} hint=${t('pt.cheatsHint', 'From the play screen’s cheats menu: items into your bag and money – in your own game, which you also play alone. Every use is written to the log.')} />
       <${CheatSetRule} value=${r} onChange=${set} disabled=${disabled} />
     </div>
+    <${RuleCheck} checked=${r.hmFromBag !== false} onChange=${(v) => set({ hmFromBag: v })} disabled=${disabled}
+      label=${t('rules.hmFromBag', 'Use HMs from bag (Gen 5)')}
+      hint=${t('rules.hmFromBagHint', 'In Black / White / Black 2 / White 2: Cut, Surf, Strength, Waterfall and Dive prompts work as soon as you carry the HM in your bag – no need to teach the move.')} />
     <${TypeHelpRule} value=${r.typeHelp} locked=${disabled} hostName=${hostName} onChange=${(v) => set({ typeHelp: v })} />
   </div>`;
 }
